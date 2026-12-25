@@ -22,14 +22,18 @@ jobs:
       - name: Tải mã nguồn
         uses: actions/checkout@v4
 
-      - name: Cài đặt Node.js 20
+      - name: Cài đặt Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
-          cache: 'npm'
+          node-version: 22
 
       - name: Cài đặt thư viện
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Biên dịch ứng dụng (Vite)
         env:

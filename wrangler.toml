@@ -1,0 +1,16 @@
+# Cấu hình triển khai tự động Cloudflare Worker từ GitHub (Workers Builds)
+# Trên Cloudflare Dashboard:
+#   - Build command : (để trống)
+#   - Deploy command: npx wrangler deploy
+#   - Variables & Secrets: thêm Secret GEMINI_API_KEY (tuyệt đối không ghi key vào tệp này)
+
+name = "tracuums-worker"
+main = "cloudflare-worker/worker.js"
+compatibility_date = "2025-01-01"
+
+[observability]
+enabled = true
+
+[vars]
+# Tên miền GitHub Pages được phép gọi CORS (có thể đổi thành https://tax-vn.github.io)
+ALLOWED_ORIGIN = "*"
