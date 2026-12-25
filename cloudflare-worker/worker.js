@@ -366,12 +366,12 @@ async function lookupGdt(mst, entityType, env) {
       continue;
     }
 
-    // Bước 4: Gửi Form POST (tự khớp tên trường thực tế của mstdn.jsp / mstcn.jsp) & Bóc HTML thuần
+    // Bước 4: Gửi Form POST thẳng về pageUrl (tránh action lỗi gây 404 trên mstcn.jsp) & Bóc HTML thuần
     try {
       const formBody = buildGdtFormBody(formMeta, mst, entityType, captchaCode);
 
       const postRes = await fetchWithTimeout(
-        formMeta.actionUrl || pageUrl,
+        pageUrl,
         {
           method: 'POST',
           headers: {
@@ -432,16 +432,17 @@ async function lookupGdt(mst, entityType, env) {
       }
 
       // Bước 5: Bóc trang chi tiết an toàn (timeout ngắn 4 giây — Graceful Degradation)
-      let diaChi = '';
+      let diaChi = parsed.diaChi || '';
       let nguoiDaiDien = '';
-      if (parsed.detailId) {
+      if (parsed.detailId || parsed.detailHref) {
         const detail = await fetchGdtDetailSafely(
           pageUrl,
           parsed.detailId,
+          parsed.detailHref,
           parsed.mst || mst,
           cookieHeader,
         );
-        diaChi = detail.diaChi || '';
+        diaChi = diaChi || detail.diaChi || '';
         nguoiDaiDien = detail.nguoiDaiDien || '';
       }
 
@@ -823,6 +824,7 @@ function parseGdtResultTable(html, targetMst) {
         colMap = {
           mst: mstIdx,
           name: nameIdx,
+          diaChi: headerTexts.findIndex((t) => t.includes('dia chi')),
           taxAuth: headerTexts.findIndex((t) => t.includes('co quan thue') || t.includes('cqt')),
           cmt: headerTexts.findIndex((t) => t.includes('cmt') || t.includes('cccd') || t.includes('can cuoc') || t.includes('chung minh')),
           date: headerTexts.findIndex((t) => t.includes('ngay')),
@@ -845,22 +847,50 @@ function parseGdtResultTable(html, targetMst) {
 
       const cells = tdMatches.map((m) => cleanHtmlText(m[1]));
 
-      const mstVal = (cells[colMap.mst] || '').trim();
-      const tenChinhThuc = (cells[colMap.name] || '').trim();
-
-      // Bỏ qua dòng phân trang hoặc dòng trống không có MST 10/13 số
-      if (!/\d{10}/.test(mstVal.replace(/\D/g, '')) && !tenChinhThuc) continue;
+      // Bỏ qua dòng phân trang
       if (/^trang\s+\d+/i.test(removeVietnameseTones(cells.join(' ')))) continue;
 
-      const coQuanThue = colMap.taxAuth >= 0 ? (cells[colMap.taxAuth] || '') : '';
-      const ngayThayDoiThongTin = colMap.date >= 0 ? (cells[colMap.date] || '') : '';
-      let tinhTrangGoc = colMap.note >= 0 ? (cells[colMap.note] || '') : '';
+      // Tự động định vị chính xác cột MST 10 hoặc 13 số ngay trong dòng dữ liệu
+      // -> triệt tiêu 100% lỗi lệch 1 cột khi dòng dữ liệu có thêm cột STT so với tiêu đề
+      const actualMstIdx = cells.findIndex((c) =>
+        /^\d{10}(-\d{3})?$/.test(c.replace(/\s+/g, '')),
+      );
+      if (actualMstIdx === -1) continue;
 
-      // Nếu không xác định được cột ghi chú từ header, lấy cột cuối nếu khác các cột đã dùng
-      if (!tinhTrangGoc && colMap.note === -1 && cells.length >= 5) {
-        const lastIdx = cells.length - 1;
-        if (lastIdx !== colMap.mst && lastIdx !== colMap.name && lastIdx !== colMap.taxAuth && lastIdx !== colMap.date) {
-          tinhTrangGoc = cells[lastIdx] || '';
+      const shift = actualMstIdx - colMap.mst;
+      const getCell = (mappedIdx) => {
+        if (mappedIdx < 0) return '';
+        const idx = mappedIdx + shift;
+        return idx >= 0 && idx < cells.length ? (cells[idx] || '').trim() : '';
+      };
+
+      const mstVal = cells[actualMstIdx].replace(/\s+/g, '');
+      let tenChinhThuc = getCell(colMap.name);
+      if (!tenChinhThuc || tenChinhThuc === mstVal) {
+        tenChinhThuc = (cells[actualMstIdx + 1] || '').trim();
+      }
+
+      const diaChiCol = getCell(colMap.diaChi);
+      let coQuanThue = getCell(colMap.taxAuth);
+      if (coQuanThue === tenChinhThuc) {
+        coQuanThue = (cells[actualMstIdx + 2] || '').trim();
+      }
+
+      let ngayThayDoiThongTin = getCell(colMap.date);
+      if (!ngayThayDoiThongTin) {
+        ngayThayDoiThongTin =
+          cells.find((c, idx) => idx > actualMstIdx && /\b\d{2}\/\d{2}\/\d{4}\b/.test(c)) || '';
+      }
+
+      let tinhTrangGoc = getCell(colMap.note);
+      if (!tinhTrangGoc) {
+        // Nếu cột ghi chú bị lệch hoặc không khớp header -> tìm ở các ô cuối cùng
+        for (let k = cells.length - 1; k > actualMstIdx + 1; k--) {
+          const val = (cells[k] || '').trim();
+          if (val && val !== coQuanThue && val !== ngayThayDoiThongTin && val !== diaChiCol) {
+            tinhTrangGoc = val;
+            break;
+          }
         }
       }
 
@@ -869,13 +899,20 @@ function parseGdtResultTable(html, targetMst) {
       );
       const detailId = detailMatch ? detailMatch[1] : '';
 
+      const hrefMatch = rowHtml.match(
+        /href\s*=\s*["']([^"']*(?:id=|mst=|detail)[^"']*)["']/i,
+      );
+      const detailHref = hrefMatch ? decodeHtmlEntities(hrefMatch[1]) : '';
+
       const parsedRow = {
         mst: mstVal,
         tenChinhThuc,
+        diaChi: diaChiCol,
         coQuanThue,
         ngayThayDoiThongTin,
         tinhTrangGoc,
         detailId,
+        detailHref,
       };
 
       if (!fallbackRow) fallbackRow = parsedRow;
@@ -906,30 +943,48 @@ function extractGdtDiagnostic(html, inputNames) {
   return parts.join(' | ');
 }
 
-async function fetchGdtDetailSafely(pageUrl, detailId, mst, cookieHeader) {
+async function fetchGdtDetailSafely(pageUrl, detailId, detailHref, mst, cookieHeader) {
   try {
-    const body = new URLSearchParams({
-      cm: 'detail',
-      id: detailId || mst,
-      mst: mst,
-    });
-
-    const res = await fetchWithTimeout(
-      pageUrl,
-      {
-        method: 'POST',
-        headers: {
-          'User-Agent': BROWSER_UA,
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          Origin: 'https://tracuunnt.gdt.gov.vn',
-          Referer: pageUrl,
-          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+    let res;
+    if (detailHref && !detailHref.toLowerCase().startsWith('javascript:')) {
+      const targetUrl = new URL(detailHref, pageUrl).toString();
+      res = await fetchWithTimeout(
+        targetUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            Referer: pageUrl,
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
         },
-        body: body.toString(),
-      },
-      4000,
-    );
+        4000,
+      );
+    } else {
+      const body = new URLSearchParams({
+        cm: 'detail',
+        id: detailId || mst,
+        mst: mst,
+      });
+
+      res = await fetchWithTimeout(
+        pageUrl,
+        {
+          method: 'POST',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            Origin: 'https://tracuunnt.gdt.gov.vn',
+            Referer: pageUrl,
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+          },
+          body: body.toString(),
+        },
+        4000,
+      );
+    }
 
     if (!res.ok) return { diaChi: '', nguoiDaiDien: '' };
     const html = await res.text();
