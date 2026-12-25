@@ -11,8 +11,7 @@
 
 const GDT_BASE = 'https://tracuunnt.gdt.gov.vn/tcnnt';
 const VIETQR_BASE = 'https://api.vietqr.io/v2/business';
-const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -509,15 +508,18 @@ async function solveCaptchaTwoTier(imageBase64, imageMimeType, env) {
     }
   }
 
-  // Ưu tiên 2: Gemini Vision API (gemini-2.5-flash, bắt buộc thinkingBudget: 0 để không tốn token suy luận)
+  // Ưu tiên 2: Gemini Vision API (mặc định gemini-3.5-flash-lite, có thể đổi qua env.GEMINI_MODEL)
   const geminiKey = (env?.GEMINI_API_KEY || '').trim();
   if (!geminiKey) {
     return { code: '', error: 'Thiếu biến môi trường GEMINI_API_KEY trên Worker.' };
   }
 
+  const geminiModel = (env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
+  const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+
   try {
     const res = await fetchWithTimeout(
-      `${GEMINI_ENDPOINT}?key=${encodeURIComponent(geminiKey)}`,
+      `${geminiEndpoint}?key=${encodeURIComponent(geminiKey)}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -538,11 +540,7 @@ async function solveCaptchaTwoTier(imageBase64, imageMimeType, env) {
             },
           ],
           generationConfig: {
-            temperature: 0,
-            maxOutputTokens: 32,
-            thinkingConfig: {
-              thinkingBudget: 0,
-            },
+            maxOutputTokens: 64,
           },
         }),
       },
