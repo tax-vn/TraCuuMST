@@ -4,7 +4,7 @@
 #   - Deploy command: npx wrangler deploy
 #   - Variables & Secrets: thêm Secret GEMINI_API_KEY (tuyệt đối không ghi key vào tệp này)
 
-name = "tracuums-worker"
+name = "tracuumst"
 main = "cloudflare-worker/worker.js"
 compatibility_date = "2025-01-01"
 
