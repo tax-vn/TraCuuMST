@@ -1,0 +1,6 @@
+{
+  "name": "TraCuuMST Pro",
+  "description": "Ứng dụng kiểm tra định dạng, tra cứu hàng loạt Mã số thuế doanh nghiệp/chi nhánh/cá nhân từ cổng Tổng cục Thuế và VietQR, cảnh báo rủi ro hóa đơn đầu vào, đối chiếu lệch tên và xuất Excel chuẩn kế toán.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,308 @@
+import type {
+  AppSettings,
+  EntityType,
+  LookupProgress,
+  TaxLookupResult,
+} from '../types';
+import { getSmartCachedResult, saveCachedResult } from './db';
+import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
+
+export interface QueueTask {
+  lookupKey: string;
+  mstChuan: string;
+  entityType: EntityType;
+  retryCount: number;
+  notBefore: number;
+}
+
+export interface QueueCallbacks {
+  onTaskStart: (lookupKey: string) => void;
+  onTaskSuccess: (lookupKey: string, result: TaxLookupResult, fromCache: boolean) => void;
+  onTaskError: (lookupKey: string, message: string) => void;
+  onProgress: (progress: LookupProgress) => void;
+  onComplete: (stoppedByUser: boolean) => void;
+}
+
+const RETRY_BACKOFF_MS = [2000, 5000];
+const MAX_RETRIES = 2;
+
+/**
+ * Động cơ Hàng đợi Tra cứu An Toàn:
+ * - Tốc độ an toàn theo nguồn: HYBRID/GDT mặc định 1 luồng (tối đa 2), delay 1200ms; VIETQR 2 luồng, delay 500ms.
+ * - Tự động thử lại tối đa 2 lần (đẩy xuống cuối hàng đợi, giãn cách 2s -> 5s) khi gặp 422/429/502/503/504.
+ * - Hỗ trợ Tạm dừng / Tiếp tục / Dừng tức thì và tính ETA theo thời gian thực.
+ */
+export class LookupQueueEngine {
+  private queue: QueueTask[] = [];
+  private abortController: AbortController | null = null;
+  private running = false;
+  private paused = false;
+  private stoppedByUser = false;
+  private pauseWaiters: Array<() => void> = [];
+
+  private totalUnique = 0;
+  private processedUnique = 0;
+  private cacheHits = 0;
+  private highRiskCount = 0;
+  private errorCount = 0;
+  private startedAt: number | null = null;
+  private currentMst = '';
+
+  public isRunning(): boolean {
+    return this.running;
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  public pause(): void {
+    if (!this.running || this.paused) return;
+    this.paused = true;
+  }
+
+  public resume(): void {
+    if (!this.running || !this.paused) return;
+    this.paused = false;
+    const waiters = this.pauseWaiters.splice(0, this.pauseWaiters.length);
+    waiters.forEach((fn) => fn());
+  }
+
+  public stop(): void {
+    if (!this.running) return;
+    this.stoppedByUser = true;
+    this.paused = false;
+    this.queue = [];
+    const waiters = this.pauseWaiters.splice(0, this.pauseWaiters.length);
+    waiters.forEach((fn) => fn());
+    this.abortController?.abort();
+  }
+
+  public async run(params: {
+    tasks: Array<{ lookupKey: string; mstChuan: string; entityType: EntityType }>;
+    settings: AppSettings;
+    bypassCache: boolean;
+    callbacks: QueueCallbacks;
+  }): Promise<void> {
+    if (this.running) return;
+
+    const { tasks, settings, bypassCache, callbacks } = params;
+    if (tasks.length === 0) {
+      callbacks.onComplete(false);
+      return;
+    }
+
+    this.running = true;
+    this.paused = false;
+    this.stoppedByUser = false;
+    this.abortController = new AbortController();
+    const signal = this.abortController.signal;
+
+    this.queue = tasks.map((t) => ({
+      ...t,
+      retryCount: 0,
+      notBefore: 0,
+    }));
+
+    this.totalUnique = tasks.length;
+    this.processedUnique = 0;
+    this.cacheHits = 0;
+    this.highRiskCount = 0;
+    this.errorCount = 0;
+    this.startedAt = Date.now();
+    this.currentMst = '';
+
+    const isVietQrOnly = settings.provider === 'vietqr';
+    const concurrency = settings.demoMode
+      ? 2
+      : isVietQrOnly
+        ? Math.min(Math.max(settings.vietqrConcurrency, 1), 3)
+        : Math.min(Math.max(settings.gdtConcurrency, 1), 2);
+
+    const delayBetweenMs = settings.demoMode
+      ? 120
+      : isVietQrOnly
+        ? Math.max(settings.vietqrDelayMs, 250)
+        : Math.max(settings.gdtDelayMs, 800);
+
+    const emitProgress = () => {
+      const elapsedSec = this.startedAt ? (Date.now() - this.startedAt) / 1000 : 0;
+      const remaining = Math.max(this.totalUnique - this.processedUnique, 0);
+      let etaSeconds: number | null = null;
+      if (this.processedUnique > 0 && remaining > 0) {
+        const avgPerItem = elapsedSec / this.processedUnique;
+        etaSeconds = Math.ceil(avgPerItem * remaining);
+      } else if (remaining === 0) {
+        etaSeconds = 0;
+      }
+
+      callbacks.onProgress({
+        running: this.running,
+        paused: this.paused,
+        processedUnique: this.processedUnique,
+        totalUnique: this.totalUnique,
+        cacheHits: this.cacheHits,
+        highRiskCount: this.highRiskCount,
+        errorCount: this.errorCount,
+        startedAt: this.startedAt,
+        etaSeconds,
+        currentMst: this.currentMst,
+      });
+    };
+
+    emitProgress();
+
+    const waitIfPaused = async () => {
+      while (this.paused && !this.stoppedByUser) {
+        emitProgress();
+        await new Promise<void>((resolve) => {
+          this.pauseWaiters.push(resolve);
+        });
+      }
+    };
+
+    const workerLoop = async () => {
+      while (!this.stoppedByUser) {
+        await waitIfPaused();
+        if (this.stoppedByUser) break;
+
+        const nextTask = this.popNextReadyTask();
+        if (!nextTask) {
+          // Kiểm tra xem còn task đang chờ backoff retry không
+          const earliest = this.getEarliestNotBefore();
+          if (earliest === null) {
+            break;
+          }
+          const waitMs = Math.max(earliest - Date.now(), 150);
+          try {
+            await sleepWithAbort(Math.min(waitMs, 500), signal);
+          } catch {
+            break;
+          }
+          continue;
+        }
+
+        this.currentMst = nextTask.mstChuan;
+        callbacks.onTaskStart(nextTask.lookupKey);
+        emitProgress();
+
+        // 1. Kiểm tra IndexedDB Cache trước (trừ khi chọn Tra mới bỏ qua Cache)
+        if (!bypassCache) {
+          try {
+            const cached = await getSmartCachedResult(
+              nextTask.mstChuan,
+              settings.provider,
+              settings.cacheDays,
+              settings.demoMode,
+            );
+            if (cached) {
+              this.cacheHits += 1;
+              this.processedUnique += 1;
+              if (cached.mucDoRuiRo === 'RUI_RO_CAO') {
+                this.highRiskCount += 1;
+              }
+              callbacks.onTaskSuccess(nextTask.lookupKey, cached, true);
+              emitProgress();
+              continue;
+            }
+          } catch {
+            // Bỏ qua lỗi đọc cache, tiến hành tra trực tuyến
+          }
+        }
+
+        // 2. Gọi API Worker (hoặc Demo)
+        let networkCallMade = false;
+        try {
+          networkCallMade = true;
+          const result = await fetchTaxLookup({
+            mst: nextTask.mstChuan,
+            provider: settings.provider,
+            entityType: nextTask.entityType,
+            settings,
+            signal,
+          });
+
+          // Lưu kết quả vào IndexedDB Cache
+          try {
+            await saveCachedResult(nextTask.mstChuan, result);
+          } catch {
+            // Không chặn luồng chính nếu trình duyệt hạn chế IndexedDB
+          }
+
+          this.processedUnique += 1;
+          if (result.mucDoRuiRo === 'RUI_RO_CAO') {
+            this.highRiskCount += 1;
+          }
+          callbacks.onTaskSuccess(nextTask.lookupKey, result, false);
+          emitProgress();
+        } catch (err) {
+          if (this.stoppedByUser || signal.aborted) {
+            break;
+          }
+
+          const isRetryable =
+            err instanceof TaxApiError ? err.retryable : false;
+
+          if (isRetryable && nextTask.retryCount < MAX_RETRIES) {
+            const backoffMs =
+              RETRY_BACKOFF_MS[nextTask.retryCount] ??
+              RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+            // Đẩy xuống cuối hàng đợi kèm thời gian giãn cách
+            this.queue.push({
+              ...nextTask,
+              retryCount: nextTask.retryCount + 1,
+              notBefore: Date.now() + backoffMs,
+            });
+          } else {
+            this.errorCount += 1;
+            this.processedUnique += 1;
+            const message =
+              err instanceof Error ? err.message : 'Lỗi không xác định khi tra cứu.';
+            callbacks.onTaskError(nextTask.lookupKey, message);
+            emitProgress();
+          }
+        }
+
+        // 3. Áp dụng độ trễ an toàn giữa các lần gọi mạng
+        if (networkCallMade && !this.stoppedByUser && this.queue.length > 0) {
+          try {
+            await sleepWithAbort(delayBetweenMs, signal);
+          } catch {
+            break;
+          }
+        }
+      }
+    };
+
+    const workers = Array.from({ length: concurrency }, () => workerLoop());
+    await Promise.all(workers);
+
+    const wasStopped = this.stoppedByUser;
+    this.running = false;
+    this.paused = false;
+    this.currentMst = '';
+    this.abortController = null;
+
+    emitProgress();
+    callbacks.onComplete(wasStopped);
+  }
+
+  private popNextReadyTask(): QueueTask | null {
+    const now = Date.now();
+    const idx = this.queue.findIndex((t) => t.notBefore <= now);
+    if (idx === -1) return null;
+    const [task] = this.queue.splice(idx, 1);
+    return task;
+  }
+
+  private getEarliestNotBefore(): number | null {
+    if (this.queue.length === 0) return null;
+    let earliest = this.queue[0].notBefore;
+    for (let i = 1; i < this.queue.length; i++) {
+      if (this.queue[i].notBefore < earliest) {
+        earliest = this.queue[i].notBefore;
+      }
+    }
+    return earliest;
+  }
+}

@@ -1,0 +1,358 @@
+import React, { useState } from 'react';
+import {
+  X,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Server,
+  ShieldCheck,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+import type { AppSettings, CacheDurationDays, WorkerHealthResponse } from '../types';
+import {
+  checkWorkerHealth,
+  getEnvApiBaseUrl,
+  resolveWorkerBaseUrl,
+} from '../services/taxApiClient';
+
+interface SettingsModalProps {
+  isOpen: boolean;
+  settings: AppSettings;
+  onSave: (next: AppSettings) => void;
+  onClose: () => void;
+}
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  isOpen,
+  settings,
+  onSave,
+  onClose,
+}) => {
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [testing, setTesting] = useState(false);
+  const [healthResult, setHealthResult] = useState<WorkerHealthResponse | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+
+  // Đồng bộ mỗi khi mở modal
+  React.useEffect(() => {
+    if (isOpen) {
+      setDraft(settings);
+      setHealthResult(null);
+    }
+  }, [isOpen, settings]);
+
+  if (!isOpen) return null;
+
+  const envUrl = getEnvApiBaseUrl();
+  const resolved = resolveWorkerBaseUrl(draft);
+
+  const handleTestHealth = async () => {
+    setTesting(true);
+    setHealthResult(null);
+    const res = await checkWorkerHealth(resolved.baseUrl);
+    setHealthResult(res);
+    setTesting(false);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave({
+      ...draft,
+      workerUrl: draft.workerUrl.trim().replace(/\/+$/, ''),
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cài đặt Cloudflare Worker và Hàng đợi"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="bg-white border border-slate-200 rounded-lg w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl">
+        {/* Header */}
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <Server className="w-5 h-5 text-blue-700 shrink-0" />
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Cài đặt Kết nối Worker & Hàng đợi Tra cứu
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Thay đổi URL Cloudflare Worker tức thì mà không cần biên dịch lại ứng dụng
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng cài đặt"
+            className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* Chế độ Demo vs Dữ liệu thực */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg flex items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-slate-900">
+                Chế độ Demo dữ liệu mẫu (dùng khi chưa gắn Worker)
+              </div>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                Khi bật, ứng dụng dùng kho dữ liệu mô phỏng đầy đủ 4 nhóm rủi ro để kiểm thử giao diện và xuất Excel. Tắt chế độ này khi bạn đã kết nối Cloudflare Worker thực.
+              </p>
+            </div>
+            <label className="inline-flex items-center cursor-pointer shrink-0 pt-0.5">
+              <input
+                type="checkbox"
+                checked={draft.demoMode}
+                onChange={(e) => setDraft({ ...draft, demoMode: e.target.checked })}
+                className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+              />
+              <span className="ml-2 text-xs font-semibold text-slate-800 whitespace-nowrap">
+                {draft.demoMode ? 'Đang bật Demo' : 'Đang dùng Worker'}
+              </span>
+            </label>
+          </div>
+
+          {/* URL Cloudflare Worker */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-800">
+              URL Cloudflare Worker (Ưu tiên 1 — lưu trên trình duyệt)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={draft.workerUrl}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraft({
+                    ...draft,
+                    workerUrl: val,
+                    // Tự động gợi ý tắt Demo khi người dùng dán URL Worker thật
+                    demoMode: val.trim() ? false : draft.demoMode,
+                  });
+                }}
+                placeholder="https://tracuums-worker.your-subdomain.workers.dev"
+                className="flex-1 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
+              />
+              <button
+                type="button"
+                disabled={testing}
+                onClick={handleTestHealth}
+                className="px-3.5 py-2 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-50 rounded-md inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {testing ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Đang kiểm tra...
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Kiểm tra kết nối Worker
+                  </>
+                )}
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Thứ tự đọc URL: (1) Ô nhập trên → (2) Biến môi trường{' '}
+              <span className="font-mono">VITE_API_BASE_URL</span>{' '}
+              {envUrl ? `(${envUrl})` : '(chưa đặt)'} → (3) Route cùng tên miền{' '}
+              <span className="font-mono">/api/*</span>. Đang áp dụng:{' '}
+              <span className="font-mono text-slate-700">
+                {resolved.baseUrl || '(Cùng tên miền /api/*)'}
+              </span>
+            </p>
+
+            {/* Kết quả kiểm tra /api/health */}
+            {healthResult && (
+              <div
+                className={`p-3 rounded-md border text-xs space-y-1 ${
+                  healthResult.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-red-50 border-red-200 text-red-900'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {healthResult.ok ? (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                      Kết nối Worker & CORS thành công
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-4 h-4 text-red-700 shrink-0" />
+                      Kết nối Worker thất bại
+                    </>
+                  )}
+                </div>
+                {healthResult.ok ? (
+                  <div className="text-emerald-800 space-y-0.5 pl-5.5">
+                    <div>
+                      GEMINI_API_KEY:{' '}
+                      <strong>
+                        {healthResult.hasGeminiKey ? 'Đã cấu hình (Sẵn sàng giải CAPTCHA GDT)' : 'Chưa cấu hình'}
+                      </strong>
+                    </div>
+                    <div>
+                      CAPTCHA_SOLVER_URL (Server cục bộ):{' '}
+                      <strong>{healthResult.hasCustomSolver ? 'Đã bật (Ưu tiên 1)' : 'Không dùng'}</strong>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="pl-5.5">{healthResult.error}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Thời hạn Cache IndexedDB */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Thời hạn bộ nhớ đệm (IndexedDB Cache)
+              </label>
+              <select
+                value={draft.cacheDays}
+                onChange={(e) =>
+                  setDraft({ ...draft, cacheDays: Number(e.target.value) as CacheDurationDays })
+                }
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+              >
+                <option value={1}>1 ngày</option>
+                <option value={7}>7 ngày (Mặc định khuyên dùng)</option>
+                <option value={30}>30 ngày</option>
+                <option value={0}>Luôn tra mới (không dùng Cache)</option>
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Bản ghi VietQR cũ trong cache sẽ tự động được nâng cấp lên GDT khi bạn tra ở chế độ Kết hợp / GDT.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Số luồng & độ trễ an toàn (GDT / HYBRID)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={draft.gdtConcurrency}
+                  onChange={(e) =>
+                    setDraft({ ...draft, gdtConcurrency: Number(e.target.value) as 1 | 2 })
+                  }
+                  className="px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900"
+                >
+                  <option value={1}>1 luồng (Tuần tự)</option>
+                  <option value={2}>2 luồng (Tối đa)</option>
+                </select>
+                <input
+                  type="number"
+                  min={800}
+                  max={5000}
+                  step={100}
+                  value={draft.gdtDelayMs}
+                  onChange={(e) =>
+                    setDraft({ ...draft, gdtDelayMs: Number(e.target.value) || 1200 })
+                  }
+                  className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900"
+                  title="Độ trễ giữa các MST (ms)"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Khuyến nghị: 1 luồng · 1200ms để tránh cổng .gov.vn chặn IP.
+              </p>
+            </div>
+          </div>
+
+          {/* Cấu hình VietQR */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Số luồng & độ trễ (Nguồn VietQR)
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={draft.vietqrConcurrency}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      vietqrConcurrency: Number(e.target.value) as 1 | 2 | 3,
+                    })
+                  }
+                  className="px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900"
+                >
+                  <option value={1}>1 luồng</option>
+                  <option value={2}>2 luồng (Mặc định)</option>
+                  <option value={3}>3 luồng</option>
+                </select>
+                <input
+                  type="number"
+                  min={250}
+                  max={3000}
+                  step={50}
+                  value={draft.vietqrDelayMs}
+                  onChange={(e) =>
+                    setDraft({ ...draft, vietqrDelayMs: Number(e.target.value) || 500 })
+                  }
+                  className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Hướng dẫn nhanh cài đặt Cloudflare Worker */}
+          <div className="border border-slate-200 rounded-md overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className="w-full px-3.5 py-2.5 bg-slate-50 text-left text-xs font-semibold text-slate-700 flex items-center justify-between cursor-pointer hover:bg-slate-100"
+            >
+              <span>Hướng dẫn nhanh triển khai Cloudflare Worker (miễn phí 100.000 lượt/ngày)</span>
+              {showGuide ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showGuide && (
+              <ol className="p-3.5 text-xs text-slate-600 space-y-1.5 list-decimal list-inside bg-white">
+                <li>
+                  Đăng nhập Cloudflare Dashboard → <strong>Workers & Pages</strong> → tạo Worker mới → chọn <strong>Edit Code</strong>.
+                </li>
+                <li>
+                  Dán toàn bộ nội dung tệp <span className="font-mono text-slate-800">cloudflare-worker/worker.js</span> và bấm <strong>Deploy</strong>.
+                </li>
+                <li>
+                  Vào <strong>Settings → Variables and Secrets</strong>, thêm biến <span className="font-mono text-slate-800">GEMINI_API_KEY</span> (lấy miễn phí từ Google AI Studio) và <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền GitHub Pages hoặc <span className="font-mono">*</span>).
+                </li>
+                <li>
+                  Dán đường dẫn <span className="font-mono text-slate-800">https://...workers.dev</span> vào ô phía trên, bấm <strong>Kiểm tra kết nối Worker</strong> rồi Lưu cài đặt.
+                </li>
+              </ol>
+            )}
+          </div>
+
+          {/* Footer */}
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer"
+            >
+              Lưu cài đặt
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
