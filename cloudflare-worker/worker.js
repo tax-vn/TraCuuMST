@@ -303,6 +303,7 @@ async function lookupGdt(mst, entityType, env) {
 
     // Bước 2: Tải ảnh CAPTCHA & chuyển Base64 chuẩn Web API
     let imageBase64 = '';
+    let imageMimeType = 'image/png';
     try {
       const capRes = await fetchWithTimeout(
         `${captchaBaseUrl}?uid=${Date.now()}_${attempts}`,
@@ -310,7 +311,7 @@ async function lookupGdt(mst, entityType, env) {
           method: 'GET',
           headers: {
             'User-Agent': BROWSER_UA,
-            Accept: 'image/png,image/*;q=0.8,*/*;q=0.5',
+            Accept: 'image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
             Referer: pageUrl,
             ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           },
@@ -328,11 +329,19 @@ async function lookupGdt(mst, entityType, env) {
         cookieHeader = mergeCookieStrings(cookieHeader, newCookies);
       }
 
+      const contentType = (capRes.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        lastWarning = 'Cổng GDT trả về trang HTML thay vì ảnh CAPTCHA (có thể đang bảo trì hoặc chặn IP).';
+        continue;
+      }
+
       const buf = await capRes.arrayBuffer();
       if (!buf || buf.byteLength < 100) {
         lastWarning = 'Ảnh CAPTCHA nhận về bị rỗng.';
         continue;
       }
+
+      imageMimeType = detectImageMimeType(buf, contentType);
       imageBase64 = arrayBufferToBase64(buf);
     } catch {
       lastWarning = 'Lỗi tải ảnh CAPTCHA từ cổng GDT.';
@@ -340,9 +349,12 @@ async function lookupGdt(mst, entityType, env) {
     }
 
     // Bước 3: Giải CAPTCHA 2 tầng (Custom Solver -> Gemini Vision API)
-    const captchaCode = await solveCaptchaTwoTier(imageBase64, env);
+    const solved = await solveCaptchaTwoTier(imageBase64, imageMimeType, env);
+    const captchaCode = solved.code;
     if (!captchaCode || captchaCode.length !== 5) {
-      lastWarning = 'Bộ giải CAPTCHA trả về chuỗi không đủ 5 ký tự hợp lệ.';
+      lastWarning = solved.error
+        ? `Lỗi giải CAPTCHA: ${solved.error}`
+        : `Bộ giải CAPTCHA trả về "${captchaCode || '(rỗng)'}" không đủ 5 ký tự hợp lệ.`;
       continue;
     }
 
@@ -383,7 +395,7 @@ async function lookupGdt(mst, entityType, env) {
 
       // Sai mã CAPTCHA -> thử lại ngay
       if (/Vui lòng nhập đúng mã xác nhận/i.test(html)) {
-        lastWarning = `Sai mã CAPTCHA ở lần thử ${attempts}.`;
+        lastWarning = `Sai mã CAPTCHA ở lần thử ${attempts} (AI đọc: "${captchaCode}").`;
         continue;
       }
 
@@ -464,7 +476,7 @@ async function lookupGdt(mst, entityType, env) {
  * BỘ GIẢI CAPTCHA 2 TẦNG (Custom Solver -> Gemini 2.5 Flash)
  * ========================================================================== */
 
-async function solveCaptchaTwoTier(imageBase64, env) {
+async function solveCaptchaTwoTier(imageBase64, imageMimeType, env) {
   // Ưu tiên 1: Server giải CAPTCHA cục bộ (VD: FastAPI ddddocr)
   const customUrl = (env?.CAPTCHA_SOLVER_URL || '').trim();
   if (customUrl) {
@@ -490,16 +502,18 @@ async function solveCaptchaTwoTier(imageBase64, env) {
           rawText = await res.text();
         }
         const cleaned = sanitizeCaptchaCode(rawText);
-        if (cleaned.length === 5) return cleaned;
+        if (cleaned.length === 5) return { code: cleaned, error: '' };
       }
     } catch {
       // Dự phòng sang Gemini Vision nếu server cục bộ không phản hồi
     }
   }
 
-  // Ưu tiên 2: Gemini Vision API (gemini-2.5-flash)
+  // Ưu tiên 2: Gemini Vision API (gemini-2.5-flash, bắt buộc thinkingBudget: 0 để không tốn token suy luận)
   const geminiKey = (env?.GEMINI_API_KEY || '').trim();
-  if (!geminiKey) return '';
+  if (!geminiKey) {
+    return { code: '', error: 'Thiếu biến môi trường GEMINI_API_KEY trên Worker.' };
+  }
 
   try {
     const res = await fetchWithTimeout(
@@ -516,7 +530,7 @@ async function solveCaptchaTwoTier(imageBase64, env) {
                 },
                 {
                   inlineData: {
-                    mimeType: 'image/png',
+                    mimeType: imageMimeType || 'image/png',
                     data: imageBase64,
                   },
                 },
@@ -525,23 +539,69 @@ async function solveCaptchaTwoTier(imageBase64, env) {
           ],
           generationConfig: {
             temperature: 0,
-            maxOutputTokens: 16,
+            maxOutputTokens: 32,
+            thinkingConfig: {
+              thinkingBudget: 0,
+            },
           },
         }),
       },
-      9000,
+      10000,
     );
 
-    if (!res.ok) return '';
+    if (!res.ok) {
+      let apiErr = `Gemini HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        const msg = errJson?.error?.message;
+        if (msg) apiErr = `Gemini HTTP ${res.status}: ${msg}`;
+      } catch {
+        // Bỏ qua lỗi đọc body
+      }
+      return { code: '', error: apiErr };
+    }
+
     const json = await res.json();
-    const candidateText =
-      json?.candidates?.[0]?.content?.parts
-        ?.map((p) => p?.text || '')
-        .join('') || '';
-    return sanitizeCaptchaCode(candidateText);
-  } catch {
-    return '';
+    const parts = json?.candidates?.[0]?.content?.parts || [];
+    const candidateText = parts
+      .filter((p) => !p?.thought && typeof p?.text === 'string')
+      .map((p) => p.text)
+      .join('');
+
+    const cleaned = sanitizeCaptchaCode(candidateText);
+    if (!cleaned) {
+      const reason = json?.candidates?.[0]?.finishReason || 'UNKNOWN';
+      return { code: '', error: `Gemini trả về rỗng (finishReason: ${reason}).` };
+    }
+    return { code: cleaned, error: '' };
+  } catch (err) {
+    return {
+      code: '',
+      error: `Không gọi được Gemini API (${err?.name === 'AbortError' ? 'timeout 10s' : 'lỗi mạng'}).`,
+    };
   }
+}
+
+function detectImageMimeType(buffer, headerContentType) {
+  const bytes = new Uint8Array(buffer);
+  if (bytes.length >= 4) {
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return 'image/png';
+    }
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+      return 'image/gif';
+    }
+  }
+  if (headerContentType.includes('jpeg') || headerContentType.includes('jpg')) {
+    return 'image/jpeg';
+  }
+  if (headerContentType.includes('gif')) {
+    return 'image/gif';
+  }
+  return 'image/png';
 }
 
 function sanitizeCaptchaCode(raw) {
