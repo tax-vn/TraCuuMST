@@ -250,8 +250,14 @@ async function lookupGdt(mst, entityType, env) {
   const pageUrl = `${GDT_BASE}/${pageName}`;
   const captchaBaseUrl = `${GDT_BASE}/captcha.png`;
 
-  // Bước 1: Mở phiên GET & trích xuất Cookie (JSESSIONID)
+  // Bước 1: Mở phiên GET, trích xuất Cookie (JSESSIONID) & đọc cấu trúc <form> thực tế
   let cookieHeader = '';
+  let formMeta = {
+    actionUrl: pageUrl,
+    captchaUrl: captchaBaseUrl,
+    defaults: {},
+    inputNames: [],
+  };
   try {
     const initRes = await fetchWithTimeout(
       pageUrl,
@@ -281,6 +287,8 @@ async function lookupGdt(mst, entityType, env) {
     }
 
     cookieHeader = extractCookieHeader(initRes.headers);
+    const initHtml = await initRes.text();
+    formMeta = extractGdtFormMeta(initHtml, pageUrl, captchaBaseUrl);
   } catch (err) {
     return {
       ...buildEmptyResult({
@@ -304,8 +312,9 @@ async function lookupGdt(mst, entityType, env) {
     let imageBase64 = '';
     let imageMimeType = 'image/png';
     try {
+      const capJoin = formMeta.captchaUrl.includes('?') ? '&' : '?';
       const capRes = await fetchWithTimeout(
-        `${captchaBaseUrl}?uid=${Date.now()}_${attempts}`,
+        `${formMeta.captchaUrl}${capJoin}uid=${Date.now()}_${attempts}`,
         {
           method: 'GET',
           headers: {
@@ -357,19 +366,12 @@ async function lookupGdt(mst, entityType, env) {
       continue;
     }
 
-    // Bước 4: Gửi Form POST & Bóc HTML thuần
+    // Bước 4: Gửi Form POST (tự khớp tên trường thực tế của mstdn.jsp / mstcn.jsp) & Bóc HTML thuần
     try {
-      const formBody = new URLSearchParams({
-        cm: 'cm',
-        mst: entityType === 'cn' ? (mst.replace(/\D/g, '').length === 12 ? '' : mst) : mst,
-        fullname: '',
-        address: '',
-        cmt: entityType === 'cn' && mst.replace(/\D/g, '').length === 12 ? mst.replace(/\D/g, '') : '',
-        captcha: captchaCode,
-      });
+      const formBody = buildGdtFormBody(formMeta, mst, entityType, captchaCode);
 
       const postRes = await fetchWithTimeout(
-        pageUrl,
+        formMeta.actionUrl || pageUrl,
         {
           method: 'POST',
           headers: {
@@ -391,15 +393,25 @@ async function lookupGdt(mst, entityType, env) {
       }
 
       const html = await postRes.text();
+      const decodedPlain = cleanHtmlText(html);
+      const normPlain = removeVietnameseTones(decodedPlain).toLowerCase();
 
       // Sai mã CAPTCHA -> thử lại ngay
-      if (/Vui lòng nhập đúng mã xác nhận/i.test(html)) {
+      if (
+        normPlain.includes('nhap dung ma xac nhan') ||
+        normPlain.includes('ma xac nhan khong dung') ||
+        normPlain.includes('sai ma xac nhan')
+      ) {
         lastWarning = `Sai mã CAPTCHA ở lần thử ${attempts} (AI đọc: "${captchaCode}").`;
         continue;
       }
 
       // Không tìm thấy kết quả
-      if (/Không tìm thấy kết quả/i.test(html)) {
+      if (
+        normPlain.includes('khong tim thay ket qua') ||
+        normPlain.includes('khong tim thay nguoi nop thue') ||
+        normPlain.includes('khong co du lieu')
+      ) {
         return buildEmptyResult({
           ok: true,
           found: false,
@@ -411,11 +423,11 @@ async function lookupGdt(mst, entityType, env) {
         });
       }
 
-      // Bóc bảng table.ta_border không cần cheerio
+      // Bóc bảng kết quả động (hỗ trợ cả mstdn.jsp lẫn mstcn.jsp với mọi số cột 4..9)
       const parsed = parseGdtResultTable(html, mst);
       if (!parsed) {
-        // Trường hợp trang trả về lỗi bất định nhưng không có bảng
-        lastWarning = 'Không đọc được bảng kết quả từ phản hồi HTML của GDT.';
+        const diag = extractGdtDiagnostic(html, formMeta.inputNames);
+        lastWarning = `Không đọc được bảng kết quả từ phản hồi HTML của GDT (${diag}).`;
         continue;
       }
 
@@ -609,70 +621,289 @@ function sanitizeCaptchaCode(raw) {
 }
 
 /* ============================================================================
- * BÓC HTML NHẸ KHÔNG CẦN CHEERIO & BÓC TRANG CHI TIẾT AN TOÀN
+ * TỰ ĐỘNG ĐỌC CẤU TRÚC FORM GDT & BÓC HTML NHẸ KHÔNG CẦN CHEERIO
  * ========================================================================== */
 
-function parseGdtResultTable(html, targetMst) {
-  const tableMatch = html.match(
-    /<table[^>]*class=["'][^"']*ta_border[^"']*["'][^>]*>([\s\S]*?)<\/table>/i,
-  );
-  if (!tableMatch) return null;
+function extractGdtFormMeta(initHtml, pageUrl, fallbackCaptchaUrl) {
+  const defaults = {};
+  const inputNames = [];
 
-  const tableInner = tableMatch[1];
-  const rowMatches = [...tableInner.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
-  if (rowMatches.length < 2) return null;
+  // Tìm form tra cứu (ưu tiên form có chứa captcha hoặc mst)
+  const formMatches = [...initHtml.matchAll(/<form([^>]*)>([\s\S]*?)<\/form>/gi)];
+  let targetFormAttrs = '';
+  let targetFormInner = initHtml;
 
-  const normalizedTarget = targetMst.replace(/\D/g, '');
-  let fallbackRow = null;
-
-  for (let i = 1; i < rowMatches.length; i++) {
-    const rowHtml = rowMatches[i][1];
-    // Bỏ qua dòng tiêu đề <th> hoặc dòng phân trang
-    if (/<th[\s>]/i.test(rowHtml)) continue;
-
-    const tdMatches = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)];
-    if (tdMatches.length < 6) continue;
-
-    const cells = tdMatches.map((m) => cleanHtmlText(m[1]));
-
-    // Bảng GDT thường có 7 cột (cột 0 là STT) hoặc 6 cột (không có STT)
-    const hasSttCol =
-      cells.length >= 7 && /^\d{1,4}$/.test(cells[0]) && /\d{10}/.test(cells[1]);
-    const offset = hasSttCol ? 1 : 0;
-
-    if (cells.length < offset + 6) continue;
-
-    const mstVal = cells[offset] || '';
-    const tenChinhThuc = cells[offset + 1] || '';
-    const coQuanThue = cells[offset + 2] || '';
-    // cells[offset + 3] là Số CMT/CCCD
-    const ngayThayDoiThongTin = cells[offset + 4] || '';
-    const tinhTrangGoc = cells[offset + 5] || '';
-
-    // Tìm tham số detail(...) trong thẻ <a> hoặc onclick của hàng
-    const detailMatch = rowHtml.match(
-      /detail\s*\(\s*['"]?([^'")\s,]+)['"]?\s*(?:,\s*['"]?([^'")\s]+)['"]?)?\)/i,
-    );
-    const detailId = detailMatch ? detailMatch[1] : '';
-
-    const parsedRow = {
-      mst: mstVal,
-      tenChinhThuc,
-      coQuanThue,
-      ngayThayDoiThongTin,
-      tinhTrangGoc,
-      detailId,
-    };
-
-    if (!fallbackRow) fallbackRow = parsedRow;
-
-    // Ưu tiên khớp chính xác MST tra cứu nếu bảng có nhiều dòng (chi nhánh / cá nhân)
-    if (mstVal.replace(/\D/g, '') === normalizedTarget) {
-      return parsedRow;
+  for (const fm of formMatches) {
+    if (/captcha|mst|cmt/i.test(fm[2])) {
+      targetFormAttrs = fm[1] || '';
+      targetFormInner = fm[2] || '';
+      break;
     }
   }
 
-  return fallbackRow;
+  // Đọc action URL nếu có
+  let actionUrl = pageUrl;
+  const actionMatch = targetFormAttrs.match(/action\s*=\s*(?:["']([^"']+)["']|([^\s>]+))/i);
+  if (actionMatch) {
+    const rawAction = (actionMatch[1] || actionMatch[2] || '').trim();
+    if (rawAction && !rawAction.startsWith('#') && !rawAction.startsWith('javascript:')) {
+      try {
+        actionUrl = new URL(rawAction, pageUrl).toString();
+      } catch {
+        actionUrl = pageUrl;
+      }
+    }
+  }
+
+  // Đọc đường dẫn ảnh CAPTCHA thực tế nếu có
+  let captchaUrl = fallbackCaptchaUrl;
+  const capImgMatch = initHtml.match(
+    /<img[^>]*src\s*=\s*["']([^"']*captcha[^"']*)["'][^>]*>/i,
+  );
+  if (capImgMatch && capImgMatch[1]) {
+    try {
+      const parsedCap = new URL(capImgMatch[1].trim(), pageUrl);
+      parsedCap.search = '';
+      captchaUrl = parsedCap.toString();
+    } catch {
+      captchaUrl = fallbackCaptchaUrl;
+    }
+  }
+
+  // Đọc toàn bộ thẻ <input> trong form
+  const inputMatches = [...targetFormInner.matchAll(/<input\b([^>]*)>/gi)];
+  for (const im of inputMatches) {
+    const attrs = im[1] || '';
+    const typeMatch = attrs.match(/type\s*=\s*(?:["']([^"']+)["']|([^\s>]+))/i);
+    const inputType = ((typeMatch?.[1] || typeMatch?.[2] || 'text')).toLowerCase();
+    if (inputType === 'button' || inputType === 'submit' || inputType === 'reset') {
+      continue;
+    }
+
+    const nameMatch = attrs.match(/name\s*=\s*(?:["']([^"']+)["']|([^\s>]+))/i);
+    const name = (nameMatch?.[1] || nameMatch?.[2] || '').trim();
+    if (!name) continue;
+
+    const valMatch = attrs.match(/value\s*=\s*(?:["']([^"']*)["']|([^\s>]*))/i);
+    const value = valMatch ? decodeHtmlEntities(valMatch[1] ?? valMatch[2] ?? '') : '';
+
+    if (!(name in defaults)) {
+      defaults[name] = value;
+      inputNames.push(name);
+    }
+  }
+
+  return { actionUrl, captchaUrl, defaults, inputNames };
+}
+
+function buildGdtFormBody(formMeta, mst, entityType, captchaCode) {
+  const digits = mst.replace(/\D/g, '');
+  const isCccd12 = entityType === 'cn' && digits.length === 12;
+
+  const params = new URLSearchParams();
+  const baseFields = {
+    cm: 'cm',
+    mst: '',
+    fullname: '',
+    address: '',
+    cmt: '',
+    captcha: '',
+    ...formMeta.defaults,
+  };
+
+  // Đảm bảo lệnh tra cứu cm luôn được thiết lập
+  if (!baseFields.cm) {
+    baseFields.cm = 'cm';
+  }
+
+  // Tìm tên ô nhập MST, CMT/CCCD và CAPTCHA thực tế trên form
+  const keys = Object.keys(baseFields);
+  const mstKey = keys.find((k) => /^mst\d*$/i.test(k)) || 'mst';
+  const cmtKeys = keys.filter((k) => /cmt|cccd|cmnd/i.test(k));
+  const captchaKey = keys.find((k) => /captcha/i.test(k)) || 'captcha';
+
+  if (isCccd12) {
+    baseFields[mstKey] = '';
+    if (cmtKeys.length > 0) {
+      for (const ck of cmtKeys) {
+        baseFields[ck] = digits;
+      }
+    } else {
+      baseFields.cmt = digits;
+      baseFields.cmt2 = digits;
+    }
+  } else {
+    baseFields[mstKey] = mst;
+    for (const ck of cmtKeys) {
+      baseFields[ck] = '';
+    }
+  }
+
+  baseFields[captchaKey] = captchaCode;
+
+  for (const [k, v] of Object.entries(baseFields)) {
+    params.set(k, String(v ?? ''));
+  }
+
+  return params;
+}
+
+/**
+ * Trích xuất toàn bộ thẻ <table> kể cả khi có bảng lồng nhau (balanced scanner).
+ */
+function extractHtmlTables(html) {
+  const tables = [];
+  const tokenRegex = /<\/?table\b[^>]*>/gi;
+  const stack = [];
+  let match;
+
+  while ((match = tokenRegex.exec(html)) !== null) {
+    const tag = match[0];
+    const isClosing = tag.startsWith('</');
+    if (!isClosing) {
+      stack.push({ start: match.index, openTag: tag });
+    } else if (stack.length > 0) {
+      const opened = stack.pop();
+      tables.push({
+        openTag: opened.openTag,
+        fullHtml: html.slice(opened.start, match.index + tag.length),
+        innerHtml: html.slice(opened.start + opened.openTag.length, match.index),
+      });
+    }
+  }
+
+  return tables;
+}
+
+function parseGdtResultTable(html, targetMst) {
+  const allTables = extractHtmlTables(html);
+  if (allTables.length === 0) return null;
+
+  // Ưu tiên bảng có class ta_border, sau đó xét các bảng khác có cột MST
+  const sortedTables = [
+    ...allTables.filter((t) => /ta_border/i.test(t.openTag)),
+    ...allTables.filter((t) => !/ta_border/i.test(t.openTag)),
+  ];
+
+  const normalizedTarget = targetMst.replace(/\D/g, '');
+
+  for (const table of sortedTables) {
+    const rowMatches = [...table.innerHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+    if (rowMatches.length < 2) continue;
+
+    // Tìm dòng tiêu đề để tự ánh xạ vị trí từng cột (hỗ trợ 4..9 cột)
+    let headerRowIdx = -1;
+    let colMap = {
+      mst: -1,
+      name: -1,
+      taxAuth: -1,
+      cmt: -1,
+      date: -1,
+      note: -1,
+    };
+
+    for (let i = 0; i < Math.min(rowMatches.length, 3); i++) {
+      const rHtml = rowMatches[i][1];
+      const cellMatches = [...rHtml.matchAll(/<t[hd][^>]*>([\s\S]*?)<\/t[hd]>/gi)];
+      if (cellMatches.length < 4) continue;
+
+      const headerTexts = cellMatches.map((m) =>
+        removeVietnameseTones(cleanHtmlText(m[1])).toLowerCase(),
+      );
+
+      const mstIdx = headerTexts.findIndex(
+        (t) => t === 'mst' || t.includes('ma so thue'),
+      );
+      const nameIdx = headerTexts.findIndex(
+        (t) => t.includes('ten nguoi nop thue') || t.includes('ten nnt') || t.includes('ten to chuc') || t.includes('ho va ten') || t === 'ten',
+      );
+
+      if (mstIdx !== -1 && nameIdx !== -1) {
+        headerRowIdx = i;
+        colMap = {
+          mst: mstIdx,
+          name: nameIdx,
+          taxAuth: headerTexts.findIndex((t) => t.includes('co quan thue') || t.includes('cqt')),
+          cmt: headerTexts.findIndex((t) => t.includes('cmt') || t.includes('cccd') || t.includes('can cuoc') || t.includes('chung minh')),
+          date: headerTexts.findIndex((t) => t.includes('ngay')),
+          note: headerTexts.findIndex((t) => t.includes('ghi chu') || t.includes('trang thai') || t.includes('tinh trang')),
+        };
+        break;
+      }
+    }
+
+    if (headerRowIdx === -1) continue;
+
+    let fallbackRow = null;
+
+    for (let i = headerRowIdx + 1; i < rowMatches.length; i++) {
+      const rowHtml = rowMatches[i][1];
+      if (/<th[\s>]/i.test(rowHtml)) continue;
+
+      const tdMatches = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)];
+      if (tdMatches.length < 4) continue;
+
+      const cells = tdMatches.map((m) => cleanHtmlText(m[1]));
+
+      const mstVal = (cells[colMap.mst] || '').trim();
+      const tenChinhThuc = (cells[colMap.name] || '').trim();
+
+      // Bỏ qua dòng phân trang hoặc dòng trống không có MST 10/13 số
+      if (!/\d{10}/.test(mstVal.replace(/\D/g, '')) && !tenChinhThuc) continue;
+      if (/^trang\s+\d+/i.test(removeVietnameseTones(cells.join(' ')))) continue;
+
+      const coQuanThue = colMap.taxAuth >= 0 ? (cells[colMap.taxAuth] || '') : '';
+      const ngayThayDoiThongTin = colMap.date >= 0 ? (cells[colMap.date] || '') : '';
+      let tinhTrangGoc = colMap.note >= 0 ? (cells[colMap.note] || '') : '';
+
+      // Nếu không xác định được cột ghi chú từ header, lấy cột cuối nếu khác các cột đã dùng
+      if (!tinhTrangGoc && colMap.note === -1 && cells.length >= 5) {
+        const lastIdx = cells.length - 1;
+        if (lastIdx !== colMap.mst && lastIdx !== colMap.name && lastIdx !== colMap.taxAuth && lastIdx !== colMap.date) {
+          tinhTrangGoc = cells[lastIdx] || '';
+        }
+      }
+
+      const detailMatch = rowHtml.match(
+        /detail\s*\(\s*['"]?([^'")\s,]+)['"]?\s*(?:,\s*['"]?([^'")\s]+)['"]?)?\)/i,
+      );
+      const detailId = detailMatch ? detailMatch[1] : '';
+
+      const parsedRow = {
+        mst: mstVal,
+        tenChinhThuc,
+        coQuanThue,
+        ngayThayDoiThongTin,
+        tinhTrangGoc,
+        detailId,
+      };
+
+      if (!fallbackRow) fallbackRow = parsedRow;
+
+      if (mstVal.replace(/\D/g, '') === normalizedTarget) {
+        return parsedRow;
+      }
+    }
+
+    if (fallbackRow) return fallbackRow;
+  }
+
+  return null;
+}
+
+function extractGdtDiagnostic(html, inputNames) {
+  const redMatch = html.match(
+    /<(?:span|font|div|p)[^>]*(?:color\s*:\s*red|color=["']?red|class=["'][^"']*(?:err|warn|msg))[^>]*>([\s\S]*?)<\/(?:span|font|div|p)>/i,
+  );
+  const redText = redMatch ? cleanHtmlText(redMatch[1]).slice(0, 120) : '';
+  const tableCount = (html.match(/<table\b/gi) || []).length;
+  const hasTaBorder = /ta_border/i.test(html);
+  const fieldsHint = inputNames.length > 0 ? inputNames.slice(0, 8).join(',') : 'none';
+
+  const parts = [];
+  if (redText) parts.push(`Thông báo GDT: "${redText}"`);
+  parts.push(`tables=${tableCount}, ta_border=${hasTaBorder ? 'có' : 'không'}, form=[${fieldsHint}]`);
+  return parts.join(' | ');
 }
 
 async function fetchGdtDetailSafely(pageUrl, detailId, mst, cookieHeader) {
