@@ -14,14 +14,21 @@ import {
   Phone,
   FileSpreadsheet,
   PencilLine,
+  Database,
+  Users,
 } from 'lucide-react';
-import type { MemberPermissionRecord } from '../types';
+import type {
+  CompanyEmailRecord,
+  CompanyPhoneRecord,
+  MemberPermissionRecord,
+} from '../types';
 import {
   deleteMemberPermission,
   patchMemberPermission,
   subscribeAllMemberPermissions,
   upsertMemberPermission,
 } from '../services/permissionsService';
+import { BulkContactImportPanel } from './BulkContactImportPanel';
 import {
   isValidEmailKey,
   normalizeEmailKey,
@@ -33,9 +40,14 @@ interface PermissionsModalProps {
   adminEmail: string;
   onClose: () => void;
   onNotify: (type: 'ok' | 'err' | 'info', message: string) => void;
+  onContactsImported?: (
+    emails: Record<string, CompanyEmailRecord>,
+    phones: Record<string, CompanyPhoneRecord>,
+  ) => void;
 }
 
 type StatusFilter = 'all' | 'active' | 'paused';
+type AdminModalTab = 'permissions' | 'import';
 
 interface ToggleSwitchProps {
   checked: boolean;
@@ -76,7 +88,9 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
   adminEmail,
   onClose,
   onNotify,
+  onContactsImported,
 }) => {
+  const [activeTab, setActiveTab] = useState<AdminModalTab>('permissions');
   const [members, setMembers] = useState<MemberPermissionRecord[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState('');
@@ -232,26 +246,62 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Quản lý phân quyền tài khoản con
+                Quản trị phân quyền & Kho danh bạ bảo mật
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Tài khoản quản trị chính:{' '}
-                <strong className="font-mono text-slate-800">{PRIMARY_ADMIN_EMAIL}</strong> — Mọi thay đổi quyền có hiệu lực ngay lập tức trên máy tài khoản con.
+                <strong className="font-mono text-slate-800">{PRIMARY_ADMIN_EMAIL}</strong> — Phân quyền tài khoản con hoặc nạp danh bạ Email/SĐT từ DBeaver.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Đóng quản lý phân quyền"
+            aria-label="Đóng quản trị phân quyền và danh bạ"
             className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-md cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Thanh chuyển Tab */}
+        <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('permissions')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'permissions'
+                ? 'border-blue-700 text-blue-700 bg-white rounded-t-md'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            Phân quyền tài khoản con ({counts.total})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('import')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'import'
+                ? 'border-blue-700 text-blue-700 bg-white rounded-t-md'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Nạp danh bạ Email & SĐT (DBeaver)
+          </button>
+        </div>
+
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {activeTab === 'import' ? (
+            <BulkContactImportPanel
+              adminEmail={adminEmail}
+              onNotify={onNotify}
+              onContactsImported={(emails, phones) => onContactsImported?.(emails, phones)}
+            />
+          ) : (
+            <>
           {/* Form thêm tài khoản con */}
           <form
             onSubmit={handleAddMember}
@@ -603,6 +653,8 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
             Lưu ý bảo mật: Tài khoản con chỉ xuất được cột Email/SĐT trong file Excel khi đồng thời được bật quyền{' '}
             <strong>Xuất Excel</strong> và quyền xem mục tương ứng (<strong>Xem Email</strong> / <strong>Xem SĐT</strong>). Quyền <strong>Sửa liên hệ</strong> chỉ cho phép cập nhật mục mà tài khoản đó có quyền xem.
           </p>
+            </>
+          )}
         </div>
 
         {/* Footer */}

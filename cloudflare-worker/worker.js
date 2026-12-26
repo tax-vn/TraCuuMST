@@ -1897,6 +1897,21 @@ async function handleEnrichCompany(url, corsHeaders) {
         .replace(/<style[\s\S]*?<\/style>/gi, ' '),
     );
 
+    // Trích xuất ảnh base64 Số điện thoại / Email từ HTML gốc TRƯỚC khi loại bỏ thẻ HTML
+    const detailMainHtml = detailHtml.split(/Doanh nghiệp mới cập nhật/i)[0] || detailHtml;
+    const phoneImgMatch =
+      detailMainHtml.match(
+        /Điện thoại(?:\s+trụ sở)?\s*:?\s*(?:<[^>]+>)*\s*<img[^>]+src="(data:image\/[^"]+)"/i,
+      ) ||
+      detailMainHtml.match(
+        /Điện thoại[^<:]{0,30}:\s*(?:<[^>]+>)*\s*<img[^>]+src="(data:image\/[^"]+)"/i,
+      );
+    const emailImgMatch = detailMainHtml.match(
+      /Email[^<:]{0,20}:\s*(?:<[^>]+>)*\s*<img[^>]+src="(data:image\/[^"]+)"/i,
+    );
+    const soDienThoaiImg = phoneImgMatch ? phoneImgMatch[1].trim() : '';
+    const emailImg = emailImgMatch ? emailImgMatch[1].trim() : '';
+
     // Chỉ lấy phần hồ sơ chính trước danh sách "Doanh nghiệp mới cập nhật"
     const mainSection = plain.split(/Doanh nghiệp mới cập nhật/i)[0] || plain;
 
@@ -1943,7 +1958,9 @@ async function handleEnrichCompany(url, corsHeaders) {
         ngayDangKy,
         loaiHinh,
         soDienThoai,
+        soDienThoaiImg,
         email,
+        emailImg,
       },
       200,
       corsHeaders,

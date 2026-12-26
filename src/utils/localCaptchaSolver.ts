@@ -1059,3 +1059,94 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
     img.src = src;
   });
 }
+
+/* ============================================================================
+ * OCR CỤC BỘ ẢNH SỐ ĐIỆN THOẠI / EMAIL (TỪ TRANG DANH BẠ CÔNG KHAI NHƯ TRATENCONGTY)
+ * ========================================================================== */
+
+async function renderContactImageCanvas(imageDataUrl: string): Promise<HTMLCanvasElement | null> {
+  if (typeof document === 'undefined') return null;
+  if (!imageDataUrl || !imageDataUrl.startsWith('data:image/')) return null;
+
+  const img = await loadImageElement(imageDataUrl);
+  if (!img.naturalWidth || !img.naturalHeight) return null;
+
+  const scale = img.naturalHeight < 28 ? 3 : 2;
+  const pad = 20;
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w + pad * 2;
+  canvas.height = h + pad * 2;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, pad, pad, w, h);
+
+  return canvas;
+}
+
+/**
+ * Giải mã ảnh PNG số điện thoại (VD: ảnh base64 từ tratencongty.com) 100% cục bộ bằng Tesseract.
+ */
+export async function ocrPhoneFromDataUrl(imageDataUrl: string): Promise<string> {
+  try {
+    const canvas = await renderContactImageCanvas(imageDataUrl);
+    if (!canvas) return '';
+
+    const rawText = await runWithOcrMutex(async (worker) => {
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+        tessedit_char_whitelist: '0123456789+-(). ',
+        user_defined_dpi: '300',
+      });
+      const { data } = await worker.recognize(canvas);
+      return data.text || '';
+    });
+
+    const cleaned = rawText
+      .replace(/[^0-9+().\-\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const digits = cleaned.replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 15) return '';
+    return cleaned.length <= 40 ? cleaned : digits.slice(0, 15);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Giải mã ảnh PNG email (nếu nguồn công khai hiển thị email dạng ảnh) cục bộ bằng Tesseract.
+ */
+export async function ocrEmailFromDataUrl(imageDataUrl: string): Promise<string> {
+  try {
+    const canvas = await renderContactImageCanvas(imageDataUrl);
+    if (!canvas) return '';
+
+    const rawText = await runWithOcrMutex(async (worker) => {
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SINGLE_LINE,
+        tessedit_char_whitelist:
+          'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@._+-',
+        user_defined_dpi: '300',
+      });
+      const { data } = await worker.recognize(canvas);
+      return data.text || '';
+    });
+
+    const cleaned = rawText.replace(/\s+/g, '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(cleaned) || cleaned.length > 160) {
+      return '';
+    }
+    return cleaned;
+  } catch {
+    return '';
+  }
+}
+

@@ -6,7 +6,11 @@ import type {
   WorkerHealthResponse,
 } from '../types';
 import { lookupDemoTaxResult } from '../data/demoData';
-import { solveCaptchaLocally } from '../utils/localCaptchaSolver';
+import {
+  ocrEmailFromDataUrl,
+  ocrPhoneFromDataUrl,
+  solveCaptchaLocally,
+} from '../utils/localCaptchaSolver';
 import { classifyTaxStatus, formatTaxDate } from '../utils/taxStatusClassifier';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 import { formatRegistrationDate, resolveBusinessType } from '../utils/enterpriseClassifier';
@@ -665,7 +669,7 @@ export async function fetchTaxLookup(params: {
           settings,
           signal,
         });
-        return gdtResult;
+        return enrichRepresentativeIfNeeded(gdtResult, baseUrl, entityType, mst, signal);
       } catch (err) {
         if (signal?.aborted) throw err;
         // Nếu GDT cũng lỗi mà trước đó direct đã trả về kết quả "Không tìm thấy" -> trả luôn kết quả đó
@@ -727,7 +731,7 @@ export async function fetchTaxLookup(params: {
 
   // 3. Chế độ THUẦN GDT (gọi cổng Tổng cục Thuế qua Worker; tự dự phòng Đa nguồn trực tiếp nếu GDT chặn IP / 429)
   try {
-    return await fetchViaGdtPipeline({
+    const gdtResult = await fetchViaGdtPipeline({
       baseUrl,
       mst,
       provider: 'gdt',
@@ -735,6 +739,7 @@ export async function fetchTaxLookup(params: {
       settings,
       signal,
     });
+    return enrichRepresentativeIfNeeded(gdtResult, baseUrl, entityType, mst, signal);
   } catch (err) {
     if (signal?.aborted) throw err;
     // Khi cổng GDT chặn IP Cloudflare (429 / WAF) -> tự cứu hộ bằng VietQR + Esgoo trực tiếp từ trình duyệt
@@ -796,13 +801,15 @@ async function enrichRepresentativeIfNeeded(
         loaiHinh?: string;
         email?: string;
         soDienThoai?: string;
+        soDienThoaiImg?: string;
+        emailImg?: string;
       }>(
         `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(result.mst || mst)}`,
         {
           method: 'GET',
           headers: { Accept: 'application/json' },
         },
-        4500,
+        6500,
         signal,
       );
       if (enrichRes.ok && enrichRes.data?.ok) {
@@ -812,6 +819,15 @@ async function enrichRepresentativeIfNeeded(
         explicitLoaiHinh = explicitLoaiHinh || cleanField(enrichRes.data.loaiHinh);
         email = email || cleanField(enrichRes.data.email);
         soDienThoai = soDienThoai || cleanField(enrichRes.data.soDienThoai);
+
+        if (!soDienThoai && enrichRes.data.soDienThoaiImg) {
+          const decodedPhone = await ocrPhoneFromDataUrl(enrichRes.data.soDienThoaiImg);
+          if (decodedPhone) soDienThoai = decodedPhone;
+        }
+        if (!email && enrichRes.data.emailImg) {
+          const decodedEmail = await ocrEmailFromDataUrl(enrichRes.data.emailImg);
+          if (decodedEmail) email = decodedEmail;
+        }
       }
     } catch {
       // Không chặn luồng chính nếu Worker chưa cập nhật route /api/enrich-company

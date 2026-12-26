@@ -412,6 +412,25 @@ export default function App() {
     [showToast, user],
   );
 
+  const handleContactsImported = useCallback(
+    (
+      importedEmails: Record<string, CompanyEmailRecord>,
+      importedPhones: Record<string, CompanyPhoneRecord>,
+    ) => {
+      const emailKeys = Object.keys(importedEmails);
+      if (emailKeys.length > 0) {
+        emailKeys.forEach((m) => queriedEmailMstsRef.current.add(m));
+        setInternalEmails((prev) => ({ ...prev, ...importedEmails }));
+      }
+      const phoneKeys = Object.keys(importedPhones);
+      if (phoneKeys.length > 0) {
+        phoneKeys.forEach((m) => queriedPhoneMstsRef.current.add(m));
+        setInternalPhones((prev) => ({ ...prev, ...importedPhones }));
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(null), 4500);
@@ -890,7 +909,7 @@ export default function App() {
                 className="text-blue-700 hover:text-blue-900 font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                Phân quyền
+                Phân quyền & Danh bạ
               </button>
             )}
           </nav>
@@ -1007,7 +1026,7 @@ export default function App() {
               className="text-blue-700 font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
-              Phân quyền
+              Phân quyền & Danh bạ
             </button>
           </>
         )}
@@ -1359,6 +1378,7 @@ export default function App() {
           adminEmail={user.email}
           onClose={() => setPermissionsOpen(false)}
           onNotify={showToast}
+          onContactsImported={handleContactsImported}
         />
       )}
     </div>
