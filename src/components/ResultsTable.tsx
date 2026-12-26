@@ -255,7 +255,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               <th className="px-3 py-2.5 min-w-[125px] whitespace-nowrap">MST đầu vào</th>
               <th className="px-3 py-2.5 min-w-[135px] whitespace-nowrap">MST chuẩn</th>
               <th className="px-3 py-2.5 min-w-[230px]">Tên chính thức</th>
-              <th className="px-3 py-2.5 min-w-[165px]">Đối chiếu tên gốc</th>
               <th className="px-3 py-2.5 min-w-[240px]">Địa chỉ trụ sở</th>
               <th className="px-3 py-2.5 min-w-[160px]">Cơ quan thuế</th>
               <th className="px-3 py-2.5 min-w-[220px]">Tình trạng GDT & Rủi ro</th>
@@ -267,7 +266,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <tbody className="divide-y divide-slate-200 text-xs">
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={10} className="px-6 py-12 text-center text-slate-500">
+                <td colSpan={9} className="px-6 py-12 text-center text-slate-500">
                   {rows.length === 0 ? (
                     <div className="space-y-1">
                       <p className="text-sm font-medium text-slate-700">
@@ -390,30 +389,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                         </span>
                       ) : (
                         <span className="text-slate-400">Đang chờ tra cứu</span>
-                      )}
-                    </td>
-
-                    {/* Đối chiếu tên gốc */}
-                    <td className="px-3 py-2.5">
-                      {row.tenCongTyGoc ? (
-                        <div className="space-y-1">
-                          <div className="text-slate-600 whitespace-normal break-words leading-snug">
-                            {row.tenCongTyGoc}
-                          </div>
-                          {typeof row.nameSimilarity === 'number' && (
-                            <div
-                              className={`text-[11px] font-semibold font-mono tabular-nums ${
-                                row.isNameMismatch ? 'text-orange-700' : 'text-emerald-700'
-                              }`}
-                            >
-                              {row.isNameMismatch
-                                ? `LỆCH TÊN (${row.nameSimilarity}%)`
-                                : `Khớp ${row.nameSimilarity}%`}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
