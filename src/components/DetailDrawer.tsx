@@ -10,6 +10,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import type { BatchRow, RiskLevel } from '../types';
+import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 
 interface DetailDrawerProps {
   row: BatchRow | null;
@@ -65,6 +66,9 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
 
   const res = row.result;
   const riskMeta = getRiskBannerMeta(res?.mucDoRuiRo);
+  const resolvedCoQuanThue = res?.found
+    ? resolveTaxAuthority(res.mst || row.mstChuan, res.diaChi, res.coQuanThue)
+    : res?.coQuanThue || '';
 
   const handleCopyAll = async () => {
     const lines = [
@@ -75,7 +79,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
       res?.tenVietTat ? `Tên viết tắt: ${res.tenVietTat}` : '',
       `Địa chỉ trụ sở: ${res?.diaChi || '—'}`,
       `Người đại diện: ${res?.nguoiDaiDien || '—'}`,
-      `Cơ quan thuế: ${res?.coQuanThue || '—'}`,
+      `Cơ quan thuế: ${resolvedCoQuanThue || '—'}`,
       `Ngày thay đổi thông tin: ${res?.ngayThayDoiThongTin || '—'}`,
       `Nguyên văn trạng thái GDT: ${res?.tinhTrangGoc || '—'}`,
     ]
@@ -106,7 +110,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
     { label: 'Tên viết tắt', value: res?.tenVietTat || '—' },
     { label: 'Người đại diện pháp luật', value: res?.nguoiDaiDien || '—' },
     { label: 'Địa chỉ trụ sở', value: res?.diaChi || '—' },
-    { label: 'Cơ quan thuế quản lý', value: res?.coQuanThue || '—' },
+    { label: 'Cơ quan thuế quản lý', value: resolvedCoQuanThue || '—' },
     {
       label: 'Ngày thay đổi thông tin gần nhất',
       value: res?.ngayThayDoiThongTin || '—',

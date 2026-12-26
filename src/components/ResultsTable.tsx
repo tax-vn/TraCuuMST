@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { BatchRow, KpiFilterKey, RiskLevel } from '../types';
 import { removeVietnameseAccents } from '../utils/nameMatcher';
+import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 
 interface ResultsTableProps {
   rows: BatchRow[];
@@ -137,6 +138,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       if (!matchesFilter(row, activeFilter)) return false;
       if (!q) return true;
 
+      const resolvedTaxAuth = row.result?.found
+        ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+        : row.result?.coQuanThue || '';
+
       const haystack = removeVietnameseAccents(
         [
           row.mstGoc,
@@ -144,8 +149,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           row.tenCongTyGoc,
           row.maDoiTuongGoc,
           row.result?.tenChinhThuc || '',
+          row.result?.nguoiDaiDien || '',
           row.result?.diaChi || '',
-          row.result?.coQuanThue || '',
+          resolvedTaxAuth,
           row.result?.tinhTrangGoc || '',
         ].join(' '),
       ).toLowerCase();
@@ -165,11 +171,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const visibleRows = filteredRows.slice(pageStartIdx, pageStartIdx + pageSize);
 
   const handleCopyRow = async (row: BatchRow) => {
+    const resolvedTaxAuth = row.result?.found
+      ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+      : row.result?.coQuanThue || '';
     const text = [
       `MST: ${row.mstChuan || row.mstGoc}`,
       row.result?.tenChinhThuc ? `Tên: ${row.result.tenChinhThuc}` : '',
+      row.result?.nguoiDaiDien ? `Người đại diện pháp luật: ${row.result.nguoiDaiDien}` : '',
       row.result?.diaChi ? `Địa chỉ: ${row.result.diaChi}` : '',
-      row.result?.coQuanThue ? `Cơ quan thuế: ${row.result.coQuanThue}` : '',
+      resolvedTaxAuth ? `Cơ quan thuế: ${resolvedTaxAuth}` : '',
       row.result?.tinhTrangGoc ? `Tình trạng GDT: ${row.result.tinhTrangGoc}` : '',
     ]
       .filter(Boolean)
@@ -255,9 +265,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               <th className="px-3 py-2.5 min-w-[125px] whitespace-nowrap">MST đầu vào</th>
               <th className="px-3 py-2.5 min-w-[135px] whitespace-nowrap">MST chuẩn</th>
               <th className="px-3 py-2.5 min-w-[230px]">Tên chính thức</th>
+              <th className="px-3 py-2.5 min-w-[165px]">Người đại diện pháp luật</th>
               <th className="px-3 py-2.5 min-w-[240px]">Địa chỉ trụ sở</th>
-              <th className="px-3 py-2.5 min-w-[160px]">Cơ quan thuế</th>
-              <th className="px-3 py-2.5 min-w-[220px]">Tình trạng GDT & Rủi ro</th>
+              <th className="px-3 py-2.5 min-w-[175px]">Cơ quan thuế</th>
+              <th className="px-3 py-2.5 min-w-[205px]">Tình trạng GDT & Rủi ro</th>
               <th className="px-3 py-2.5 min-w-[125px] whitespace-nowrap">Nguồn & Thời gian</th>
               <th className="px-3 py-2.5 w-24 text-right whitespace-nowrap">Thao tác</th>
             </tr>
@@ -266,7 +277,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <tbody className="divide-y divide-slate-200 text-xs">
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={9} className="px-6 py-12 text-center text-slate-500">
+                <td colSpan={10} className="px-6 py-12 text-center text-slate-500">
                   {rows.length === 0 ? (
                     <div className="space-y-1">
                       <p className="text-sm font-medium text-slate-700">
@@ -392,6 +403,11 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       )}
                     </td>
 
+                    {/* Người đại diện pháp luật */}
+                    <td className="px-3 py-2.5 text-slate-800 whitespace-normal break-words leading-snug">
+                      {row.result?.nguoiDaiDien || <span className="text-slate-400">—</span>}
+                    </td>
+
                     {/* Địa chỉ trụ sở — KHÔNG truncate */}
                     <td className="px-3 py-2.5 text-slate-700 whitespace-normal break-words leading-relaxed">
                       {row.result?.diaChi || <span className="text-slate-400">—</span>}
@@ -399,10 +415,16 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 
                     {/* Cơ quan thuế */}
                     <td className="px-3 py-2.5 text-slate-700 whitespace-normal break-words leading-snug">
-                      {row.result?.coQuanThue || <span className="text-slate-400">—</span>}
+                      {(row.result?.found
+                        ? resolveTaxAuthority(
+                            row.result.mst || row.mstChuan,
+                            row.result.diaChi,
+                            row.result.coQuanThue,
+                          )
+                        : row.result?.coQuanThue) || <span className="text-slate-400">—</span>}
                     </td>
 
-                    {/* Tình trạng GDT & Rủi ro — KHÔNG truncate */}
+                    {/* Tình trạng GDT & Rủi ro — chỉ hiển thị trạng thái, bỏ dòng nguồn tổng hợp */}
                     <td className="px-3 py-2.5 space-y-1">
                       {isInvalid ? (
                         <span className="text-xs font-semibold text-red-700">
@@ -420,11 +442,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           {row.result.tinhTrangGoc && (
                             <p className="text-[11px] text-slate-700 whitespace-normal break-words leading-snug">
                               {row.result.tinhTrangGoc}
-                            </p>
-                          )}
-                          {row.result.warning && (
-                            <p className="text-[11px] text-amber-800 whitespace-normal break-words leading-snug">
-                              {row.result.warning}
                             </p>
                           )}
                         </>

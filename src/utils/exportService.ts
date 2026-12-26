@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { BatchRow, MisaObjectType, RiskLevel } from '../types';
+import { resolveTaxAuthority } from './taxAuthorityResolver';
 
 export interface ExportOptions {
   mode: 'append' | 'report3Sheets';
@@ -135,7 +136,9 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
         row.result?.tenChinhThuc || '',
         getNameMatchLabel(row),
         row.result?.diaChi || '',
-        row.result?.coQuanThue || '',
+        row.result?.found
+          ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+          : row.result?.coQuanThue || '',
         row.result?.nguoiDaiDien || '',
         row.result?.tinhTrangGoc || '',
         getRowRiskSummary(row),
@@ -219,7 +222,9 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
     row.result?.tenChinhThuc || '',
     getNameMatchLabel(row),
     row.result?.diaChi || '',
-    row.result?.coQuanThue || '',
+    row.result?.found
+      ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+      : row.result?.coQuanThue || '',
     row.result?.nguoiDaiDien || '',
     row.result?.ngayThayDoiThongTin || '',
     row.result?.tinhTrangGoc || '',
@@ -279,7 +284,9 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       getNameMatchLabel(row),
       row.result?.tinhTrangGoc || '',
       row.result?.diaChi || '',
-      row.result?.coQuanThue || '',
+      row.result?.found
+        ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+        : row.result?.coQuanThue || '',
       row.validationStatus !== 'HOP_LE' ? row.validationMessage : row.result?.warning || '',
     ];
   });

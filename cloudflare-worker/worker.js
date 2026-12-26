@@ -71,11 +71,16 @@ export default {
       return handleTaxLookup(url, env, corsHeaders);
     }
 
+    // Route 5: Bổ sung Người đại diện pháp luật cho doanh nghiệp (CORS *)
+    if (pathname === '/api/enrich-company' && request.method === 'GET') {
+      return handleEnrichCompany(url, corsHeaders);
+    }
+
     return jsonResponse(
       {
         ok: false,
         error:
-          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit và GET /api/tax-lookup',
+          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup và GET /api/enrich-company',
       },
       404,
       corsHeaders,
@@ -1723,7 +1728,7 @@ async function lookupVietQR(mst) {
         captchaAttempts: 0,
         fetchedAt: new Date().toISOString(),
         warning: tinhTrangGoc
-          ? String(json?.metadata?.disclaimer || '').trim()
+          ? ''
           : 'Dữ liệu từ VietQR chưa bao gồm dòng trạng thái hoạt động từ Tổng cục Thuế.',
       };
     }
@@ -1823,6 +1828,96 @@ async function lookupEsgoo(mst) {
       mucDoRuiRo: 'CHUA_XAC_THUC',
       warning: 'Không thể kết nối nguồn dự phòng Esgoo.',
     });
+  }
+}
+
+/* ============================================================================
+ * BỔ SUNG NGƯỜI ĐẠI DIỆN PHÁP LUẬT (/api/enrich-company)
+ * ========================================================================== */
+
+async function handleEnrichCompany(url, corsHeaders) {
+  const rawMst = (url.searchParams.get('mst') || '').trim();
+  const cleanMst = normalizeMstInput(rawMst);
+  if (!cleanMst) {
+    return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
+  }
+
+  try {
+    const searchRes = await fetchWithTimeout(
+      `https://www.tratencongty.com/search/${encodeURIComponent(cleanMst)}`,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'vi-VN,vi;q=0.9',
+        },
+      },
+      5000,
+    );
+    if (!searchRes.ok) {
+      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+    }
+
+    const searchHtml = await searchRes.text();
+    const linkMatch = searchHtml.match(
+      /href=["'](https:\/\/www\.tratencongty\.com\/company\/[^"']+)["']/i,
+    );
+    if (!linkMatch || !linkMatch[1]) {
+      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+    }
+
+    const detailRes = await fetchWithTimeout(
+      linkMatch[1],
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'vi-VN,vi;q=0.9',
+          Referer: `https://www.tratencongty.com/search/${encodeURIComponent(cleanMst)}`,
+        },
+      },
+      5000,
+    );
+    if (!detailRes.ok) {
+      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+    }
+
+    const detailHtml = await detailRes.text();
+    const plain = cleanHtmlText(
+      detailHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' '),
+    );
+
+    // Chỉ lấy phần hồ sơ chính trước danh sách "Doanh nghiệp mới cập nhật"
+    const mainSection = plain.split(/Doanh nghiệp mới cập nhật/i)[0] || plain;
+
+    const repMatch =
+      mainSection.match(
+        /Đại diện pháp luật\s*:\s*([^:]{2,80}?)(?=\s+(?:Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Mã số thuế|Địa chỉ|Loại hình|$))/i,
+      ) ||
+      mainSection.match(
+        /Giám đốc công ty\s*:\s*([^:]{2,80}?)(?=\s+(?:Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|$))/i,
+      );
+
+    const addrMatch = mainSection.match(
+      /Địa chỉ\s*:\s*([^:]{5,240}?)(?=\s+(?:Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|$))/i,
+    );
+
+    const nguoiDaiDien = repMatch ? repMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const diaChi = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
+
+    return jsonResponse(
+      {
+        ok: true,
+        nguoiDaiDien,
+        diaChi,
+      },
+      200,
+      corsHeaders,
+    );
+  } catch {
+    return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
   }
 }
 

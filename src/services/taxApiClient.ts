@@ -8,6 +8,7 @@ import type {
 import { lookupDemoTaxResult } from '../data/demoData';
 import { solveCaptchaLocally } from '../utils/localCaptchaSolver';
 import { classifyTaxStatus, formatTaxDate } from '../utils/taxStatusClassifier';
+import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 
 const SETTINGS_STORAGE_KEY = 'tracuums_pro_settings_v1';
 
@@ -311,27 +312,26 @@ async function fetchVietQRDirectFromBrowser(
       const tinhTrangGoc = cleanField(d.status);
       const mucDoRuiRo = classifyTaxStatus(tinhTrangGoc);
       const updatedDate = formatTaxDate(json.metadata?.updatedAt);
-      const disclaimer = cleanField(json.metadata?.disclaimer);
+      const diaChi = cleanField(d.address);
+      const resolvedMst = cleanField(d.id) || mst;
 
       return {
         ok: true,
         found: true,
         source: 'VIETQR',
-        mst: cleanField(d.id) || mst,
+        mst: resolvedMst,
         tenChinhThuc: cleanField(d.name),
         tenQuocTe: cleanField(d.internationalName),
         tenVietTat: cleanField(d.shortName),
-        diaChi: cleanField(d.address),
+        diaChi,
         nguoiDaiDien: '',
-        coQuanThue: '',
+        coQuanThue: resolveTaxAuthority(resolvedMst, diaChi),
         ngayThayDoiThongTin: updatedDate,
         tinhTrangGoc,
         mucDoRuiRo,
         captchaAttempts: 0,
         fetchedAt: new Date().toISOString(),
-        warning: tinhTrangGoc
-          ? disclaimer
-          : 'Dữ liệu từ VietQR chưa có dòng trạng thái hoạt động từ Tổng cục Thuế.',
+        warning: '',
       };
     }
 
@@ -418,25 +418,24 @@ async function fetchEsgooDirectFromBrowser(
       const mucDoRuiRo = classifyTaxStatus(tinhTrangGoc);
 
       if (tenChinhThuc || diaChi) {
+        const resolvedMst = cleanField(d.mst) || mst;
         return {
           ok: true,
           found: true,
           source: 'VIETQR',
-          mst: cleanField(d.mst) || mst,
+          mst: resolvedMst,
           tenChinhThuc,
           tenQuocTe: '',
           tenVietTat: '',
           diaChi,
           nguoiDaiDien,
-          coQuanThue: '',
+          coQuanThue: resolveTaxAuthority(resolvedMst, diaChi),
           ngayThayDoiThongTin: ngayThayDoi,
           tinhTrangGoc,
           mucDoRuiRo,
           captchaAttempts: 0,
           fetchedAt: new Date().toISOString(),
-          warning: tinhTrangGoc
-            ? 'Nguồn dự phòng nhanh (Esgoo) — đã tự động kích hoạt để tránh giới hạn tần suất.'
-            : 'Nguồn dự phòng nhanh (Esgoo) — chưa có dòng trạng thái thuế chi tiết, bấm tra lại khi cần xác thực tình trạng.',
+          warning: '',
         };
       }
     }
@@ -497,17 +496,19 @@ async function fetchDirectMultiSourceCascade(params: {
           const es = await fetchEsgooDirectFromBrowser(mst, signal);
           if (es.ok && es.found) {
             const mergedStatus = vq.tinhTrangGoc || es.tinhTrangGoc;
+            const mergedDiaChi = vq.diaChi || es.diaChi;
             return {
               result: {
                 ...vq,
                 source: 'HYBRID',
                 tenChinhThuc: vq.tenChinhThuc || es.tenChinhThuc,
-                diaChi: vq.diaChi || es.diaChi,
+                diaChi: mergedDiaChi,
                 nguoiDaiDien: vq.nguoiDaiDien || es.nguoiDaiDien,
+                coQuanThue: resolveTaxAuthority(vq.mst || mst, mergedDiaChi, vq.coQuanThue || es.coQuanThue),
                 tinhTrangGoc: mergedStatus,
                 mucDoRuiRo: classifyTaxStatus(mergedStatus),
                 ngayThayDoiThongTin: vq.ngayThayDoiThongTin || es.ngayThayDoiThongTin,
-                warning: mergedStatus ? vq.warning : es.warning,
+                warning: '',
               },
               vietqrRateLimitedSec: 0,
             };
@@ -581,11 +582,11 @@ export async function fetchTaxLookup(params: {
     const direct = await fetchDirectMultiSourceCascade({
       mst,
       entityType,
-      enrichWithEsgoo: false,
+      enrichWithEsgoo: true,
       signal,
     });
     if (direct.result) {
-      return direct.result;
+      return enrichRepresentativeIfNeeded(direct.result, baseUrl, entityType, mst, signal);
     }
     if (direct.vietqrRateLimitedSec > 0) {
       throw new TaxApiError(
@@ -629,7 +630,7 @@ export async function fetchTaxLookup(params: {
     });
 
     if (direct.result && direct.result.found) {
-      return direct.result;
+      return enrichRepresentativeIfNeeded(direct.result, baseUrl, entityType, mst, signal);
     }
 
     // Nếu cả VietQR và Esgoo chưa có (VD: CCCD cá nhân không phải HKD, hoặc VietQR đang nghỉ với CCCD)
@@ -725,15 +726,69 @@ export async function fetchTaxLookup(params: {
     }).catch(() => null);
 
     if (directFallback?.result && directFallback.result.found) {
-      const gdtReason = err instanceof Error ? err.message : 'Cổng GDT tạm gián đoạn';
-      return {
-        ...directFallback.result,
-        warning: `Cổng GDT trực tiếp đang giới hạn (${gdtReason}). Đã tự động lấy dữ liệu qua nguồn dự phòng trực tiếp trên trình duyệt.`,
-      };
+      return enrichRepresentativeIfNeeded(
+        {
+          ...directFallback.result,
+          warning: '',
+        },
+        baseUrl,
+        entityType,
+        mst,
+        signal,
+      );
     }
 
     throw err;
   }
+}
+
+/**
+ * Bổ sung Người đại diện pháp luật từ Worker (/api/enrich-company) & tự điền Cơ quan thuế theo địa bàn nếu còn trống.
+ */
+async function enrichRepresentativeIfNeeded(
+  result: TaxLookupResult,
+  baseUrl: string,
+  entityType: EntityType,
+  mst: string,
+  signal?: AbortSignal,
+): Promise<TaxLookupResult> {
+  if (!result.found) return result;
+
+  let nguoiDaiDien = result.nguoiDaiDien;
+  let diaChi = result.diaChi;
+
+  if (!nguoiDaiDien && entityType === 'dn' && baseUrl) {
+    try {
+      const enrichRes = await fetchJsonWithTimeout<{
+        ok?: boolean;
+        nguoiDaiDien?: string;
+        diaChi?: string;
+      }>(
+        `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(result.mst || mst)}`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        },
+        4500,
+        signal,
+      );
+      if (enrichRes.ok && enrichRes.data?.ok) {
+        nguoiDaiDien = cleanField(enrichRes.data.nguoiDaiDien) || nguoiDaiDien;
+        diaChi = diaChi || cleanField(enrichRes.data.diaChi);
+      }
+    } catch {
+      // Không chặn luồng chính nếu Worker chưa cập nhật route /api/enrich-company
+    }
+  }
+
+  const coQuanThue = resolveTaxAuthority(result.mst || mst, diaChi, result.coQuanThue);
+
+  return {
+    ...result,
+    nguoiDaiDien,
+    diaChi,
+    coQuanThue,
+  };
 }
 
 async function fetchViaGdtPipeline(params: {
