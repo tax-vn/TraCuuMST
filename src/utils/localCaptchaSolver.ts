@@ -832,13 +832,15 @@ async function solveRasterCaptchaWithOcr(
   cleanCtx.imageSmoothingQuality = 'high';
   cleanCtx.drawImage(img, pad, pad, w, h);
 
-  // Canvas 2: Nhị phân hóa Otsu + lọc đốm nhiễu 1-2px (tối ưu cho CAPTCHA chữ đậm/màu trên nền nhạt)
-  const binaryCanvas = buildPreprocessedBinaryCanvas(cleanCanvas);
+  // Canvas 2: Lọc trung vị 3x3 khử đường nhiễu mảnh + nhị phân hóa Otsu (chữ đậm)
+  const darkBinaryCanvas = buildPreprocessedBinaryCanvas(cleanCanvas, -10);
+  // Canvas 3: Nhị phân hóa Otsu ngưỡng sáng hơn (phòng chữ màu nhạt)
+  const softBinaryCanvas = buildPreprocessedBinaryCanvas(cleanCanvas, 10);
 
   const whitelist =
     caseMode === 'upper'
       ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-      : 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      : 'abcdefghijklmnopqrstuvwxyz0123456789';
 
   return runWithOcrMutex(async (worker) => {
     await worker.setParameters({
@@ -850,11 +852,11 @@ async function solveRasterCaptchaWithOcr(
 
     const candidates: Array<{ code: string; confidence: number }> = [];
 
-    // Lượt 1: Ảnh đã khử nhiễu Otsu (thường sạch nhất với PNG GDT)
-    const pass1 = await worker.recognize(binaryCanvas);
+    // Lượt 1: Ảnh lọc trung vị + Otsu chặt (loại tối đa gạch nhiễu nền)
+    const pass1 = await worker.recognize(darkBinaryCanvas);
     const code1 = sanitizeOcrCaptcha(pass1.data.text, caseMode);
     candidates.push({ code: code1, confidence: (pass1.data.confidence || 0) / 100 });
-    if (code1.length === expectedLength && (pass1.data.confidence || 0) >= 65) {
+    if (code1.length === expectedLength && (pass1.data.confidence || 0) >= 72) {
       return {
         code: code1,
         method: 'OCR_FALLBACK',
@@ -862,11 +864,11 @@ async function solveRasterCaptchaWithOcr(
       };
     }
 
-    // Lượt 2: Ảnh phóng to 3x nền trắng nguyên bản (không ép ngưỡng cứng)
-    const pass2 = await worker.recognize(cleanCanvas);
+    // Lượt 2: Ảnh Otsu mềm hơn (giữ nét mảnh)
+    const pass2 = await worker.recognize(softBinaryCanvas);
     const code2 = sanitizeOcrCaptcha(pass2.data.text, caseMode);
     candidates.push({ code: code2, confidence: (pass2.data.confidence || 0) / 100 });
-    if (code2.length === expectedLength && (pass2.data.confidence || 0) >= 60) {
+    if (code2.length === expectedLength && (pass2.data.confidence || 0) >= 70) {
       return {
         code: code2,
         method: 'OCR_FALLBACK',
@@ -874,27 +876,49 @@ async function solveRasterCaptchaWithOcr(
       };
     }
 
-    // Lượt 3: Chế độ SINGLE_WORD trên ảnh nhị phân nếu 2 lượt đầu chưa đủ độ dài
-    if (!candidates.some((c) => c.code.length === expectedLength)) {
-      await worker.setParameters({
-        tessedit_pageseg_mode: PSM.SINGLE_WORD,
-        tessedit_char_whitelist: whitelist,
-        user_defined_dpi: '300',
-      });
-      const pass3 = await worker.recognize(binaryCanvas);
-      const code3 = sanitizeOcrCaptcha(pass3.data.text, caseMode);
-      candidates.push({ code: code3, confidence: (pass3.data.confidence || 0) / 100 });
+    // Lượt 3: Ảnh phóng to 3x nền trắng nguyên bản (không ép ngưỡng cứng)
+    const pass3 = await worker.recognize(cleanCanvas);
+    const code3 = sanitizeOcrCaptcha(pass3.data.text, caseMode);
+    candidates.push({ code: code3, confidence: (pass3.data.confidence || 0) / 100 });
+
+    // Nếu 2 lượt đồng thuận cùng 1 mã đủ độ dài -> tin cậy rất cao
+    const exactMatches = candidates.filter((c) => c.code.length === expectedLength);
+    if (exactMatches.length > 0) {
+      const freq = new Map<string, { count: number; maxConf: number }>();
+      for (const m of exactMatches) {
+        const cur = freq.get(m.code) || { count: 0, maxConf: 0 };
+        cur.count += 1;
+        cur.maxConf = Math.max(cur.maxConf, m.confidence);
+        freq.set(m.code, cur);
+      }
+      const ranked = [...freq.entries()].sort(
+        (a, b) => b[1].count - a[1].count || b[1].maxConf - a[1].maxConf,
+      );
+      return {
+        code: ranked[0][0],
+        method: 'OCR_FALLBACK',
+        confidence: ranked[0][1].maxConf,
+      };
     }
 
-    // Ưu tiên kết quả có đúng số ký tự mong đợi & độ tin cậy cao nhất
-    const exactMatches = candidates
+    // Lượt 4: Chế độ SINGLE_WORD khi chưa đọc đủ độ dài
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_WORD,
+      tessedit_char_whitelist: whitelist,
+      user_defined_dpi: '300',
+    });
+    const pass4 = await worker.recognize(darkBinaryCanvas);
+    const code4 = sanitizeOcrCaptcha(pass4.data.text, caseMode);
+    candidates.push({ code: code4, confidence: (pass4.data.confidence || 0) / 100 });
+
+    const exactAfter4 = candidates
       .filter((c) => c.code.length === expectedLength)
       .sort((a, b) => b.confidence - a.confidence);
-    if (exactMatches.length > 0) {
+    if (exactAfter4.length > 0) {
       return {
-        code: exactMatches[0].code,
+        code: exactAfter4[0].code,
         method: 'OCR_FALLBACK',
-        confidence: exactMatches[0].confidence,
+        confidence: exactAfter4[0].confidence,
       };
     }
 
@@ -908,7 +932,10 @@ async function solveRasterCaptchaWithOcr(
   });
 }
 
-function buildPreprocessedBinaryCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
+function buildPreprocessedBinaryCanvas(
+  source: HTMLCanvasElement,
+  thresholdBias = 0,
+): HTMLCanvasElement {
   const out = document.createElement('canvas');
   out.width = source.width;
   out.height = source.height;
@@ -918,25 +945,42 @@ function buildPreprocessedBinaryCanvas(source: HTMLCanvasElement): HTMLCanvasEle
   ctx.drawImage(source, 0, 0);
   const imgData = ctx.getImageData(0, 0, out.width, out.height);
   const data = imgData.data;
-  const totalPixels = out.width * out.height;
-  const gray = new Uint8Array(totalPixels);
-  const hist = new Uint32Array(256);
+  const w = out.width;
+  const h = out.height;
+  const totalPixels = w * h;
+  const rawGray = new Uint8Array(totalPixels);
 
   for (let i = 0; i < totalPixels; i++) {
     const idx = i * 4;
     const r = data[idx];
     const g = data[idx + 1];
     const b = data[idx + 2];
-    // Chọn giá trị nhỏ giữa luminance và kênh màu đậm nhất để bắt cả chữ màu xanh/đỏ
     const lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
     const minChan = Math.min(r, g, b);
-    const val = Math.round(lum * 0.65 + minChan * 0.35);
-    gray[i] = val;
-    hist[val]++;
+    rawGray[i] = Math.round(lum * 0.65 + minChan * 0.35);
   }
 
-  // Ngưỡng Otsu tự động (giới hạn hợp lý để không xóa mất nét chữ mảnh)
-  const threshold = Math.min(220, Math.max(95, computeOtsuThreshold(hist, totalPixels) + 8));
+  // Lọc trung vị 3x3 để xóa đường gạch mảnh & chấm nhiễu muối tiêu mà vẫn giữ sắc nét cạnh chữ
+  const gray = new Uint8Array(rawGray);
+  const hist = new Uint32Array(256);
+  const win = new Uint8Array(9);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      let k = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          win[k++] = rawGray[(y + dy) * w + (x + dx)];
+        }
+      }
+      win.sort();
+      const med = win[4];
+      gray[y * w + x] = med;
+      hist[med]++;
+    }
+  }
+
+  const otsu = computeOtsuThreshold(hist, Math.max(1, (w - 2) * (h - 2)));
+  const threshold = Math.min(225, Math.max(80, otsu + thresholdBias));
 
   const binary = new Uint8Array(totalPixels);
   for (let i = 0; i < totalPixels; i++) {
@@ -944,8 +988,6 @@ function buildPreprocessedBinaryCanvas(source: HTMLCanvasElement): HTMLCanvasEle
   }
 
   // Lọc bỏ nhiễu hạt cô lập (pixel đen có <= 1 lân cận đen trong vùng 3x3)
-  const w = out.width;
-  const h = out.height;
   const cleaned = new Uint8Array(binary);
   for (let y = 1; y < h - 1; y++) {
     for (let x = 1; x < w - 1; x++) {

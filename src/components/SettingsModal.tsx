@@ -233,7 +233,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               Cơ chế giải mã CAPTCHA Tổng cục Thuế
             </label>
             <select
-              value={draft.captchaSolverMode || 'local_only'}
+              value={draft.captchaSolverMode || 'local_first'}
               onChange={(e) =>
                 setDraft({
                   ...draft,
@@ -242,11 +242,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }
               className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
             >
-              <option value="local_only">
-                100% cục bộ trên trình duyệt (SVG Vector + Tesseract.js — không gọi AI, không giới hạn RPM)
-              </option>
               <option value="local_first">
-                Ưu tiên giải cục bộ, dự phòng Worker AI khi gặp ảnh khó
+                Ưu tiên giải cục bộ (SVG Vector + Tesseract.js), dự phòng Worker AI khi ảnh khó (Khuyên dùng)
+              </option>
+              <option value="local_only">
+                100% cục bộ trên trình duyệt — không gọi AI, không cần GEMINI_API_KEY
               </option>
               <option value="worker_ai">
                 Giải trực tiếp trên Cloudflare Worker (Gemini Vision / Custom Solver)
@@ -297,19 +297,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </select>
                 <input
                   type="number"
-                  min={800}
-                  max={5000}
+                  min={1200}
+                  max={8000}
                   step={100}
                   value={draft.gdtDelayMs}
                   onChange={(e) =>
-                    setDraft({ ...draft, gdtDelayMs: Number(e.target.value) || 1200 })
+                    setDraft({ ...draft, gdtDelayMs: Number(e.target.value) || 2500 })
                   }
                   className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900"
                   title="Độ trễ giữa các MST (ms)"
                 />
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
-                Khuyến nghị: 1 luồng · 1200ms để tránh cổng .gov.vn chặn IP.
+                Khuyến nghị: 1 luồng · 2500ms để tránh cổng .gov.vn báo HTTP 429.
               </p>
             </div>
           </div>

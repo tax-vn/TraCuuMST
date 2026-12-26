@@ -160,7 +160,9 @@ async function handleTaxLookup(url, env, corsHeaders) {
   // Chế độ 3: Thuần VietQR (Nhanh, không cần CAPTCHA, luôn CHUA_XAC_THUC)
   if (provider === 'vietqr') {
     const vq = await lookupVietQR(cleanMst);
-    return jsonResponse(vq, vq.ok ? 200 : 502, corsHeaders);
+    const status = vq.ok ? 200 : vq.httpStatus || 502;
+    delete vq.httpStatus;
+    return jsonResponse(vq, status, corsHeaders);
   }
 
   // Chế độ 2: Thuần GDT
@@ -274,9 +276,15 @@ async function fetchGdtCaptchaPayload(captchaUrl, pageUrl, cookieHeader, salt = 
   );
 
   if (!capRes.ok) {
+    const is429 = capRes.status === 429;
+    const retryAfterSec = is429 ? parseRetryAfterSeconds('', capRes.headers.get('retry-after'), 30) : 0;
     return {
       ok: false,
-      error: `Không tải được ảnh CAPTCHA từ GDT (HTTP ${capRes.status}).`,
+      httpStatus: is429 ? 429 : capRes.status >= 500 ? 503 : 502,
+      retryAfterSec,
+      error: is429
+        ? `Cổng GDT đang giới hạn tần suất (HTTP 429) khi tải CAPTCHA. Tạm nghỉ ${retryAfterSec} giây rồi thử lại.`
+        : `Không tải được ảnh CAPTCHA từ GDT (HTTP ${capRes.status}).`,
       cookieHeader,
     };
   }
@@ -344,9 +352,19 @@ async function handleGdtSession(url, corsHeaders) {
     );
 
     if (!initRes.ok) {
+      const is429 = initRes.status === 429;
+      const retryAfterSec = is429
+        ? parseRetryAfterSeconds('', initRes.headers.get('retry-after'), 30)
+        : 0;
       return jsonResponse(
-        { ok: false, error: `Cổng GDT phản hồi mã HTTP ${initRes.status}.` },
-        initRes.status >= 500 ? 503 : 502,
+        {
+          ok: false,
+          ...(is429 ? { retryAfterSec } : {}),
+          error: is429
+            ? `Cổng GDT đang giới hạn tần suất (HTTP 429). Tự động tạm nghỉ ${retryAfterSec} giây rồi thử lại.`
+            : `Cổng GDT phản hồi mã HTTP ${initRes.status}.`,
+        },
+        is429 ? 429 : initRes.status >= 500 ? 503 : 502,
         corsHeaders,
       );
     }
@@ -362,7 +380,15 @@ async function handleGdtSession(url, corsHeaders) {
       1,
     );
     if (!cap.ok) {
-      return jsonResponse({ ok: false, error: cap.error }, 502, corsHeaders);
+      return jsonResponse(
+        {
+          ok: false,
+          ...(cap.retryAfterSec ? { retryAfterSec: cap.retryAfterSec } : {}),
+          error: cap.error,
+        },
+        cap.httpStatus || 502,
+        corsHeaders,
+      );
     }
 
     return jsonResponse(
@@ -484,16 +510,25 @@ async function handleGdtSubmit(request, corsHeaders) {
     );
 
     if (!postRes.ok) {
+      const is429 = postRes.status === 429;
+      const retryAfterSec = is429
+        ? parseRetryAfterSeconds('', postRes.headers.get('retry-after'), 30)
+        : 0;
       return jsonResponse(
-        buildEmptyResult({
-          ok: false,
-          source: 'GDT',
-          mst: cleanMst,
-          mucDoRuiRo: 'CHUA_XAC_THUC',
-          captchaAttempts: attemptNum,
-          warning: `Cổng GDT trả về lỗi HTTP ${postRes.status} khi gửi form.`,
-        }),
-        postRes.status >= 500 ? 503 : 502,
+        {
+          ...buildEmptyResult({
+            ok: false,
+            source: 'GDT',
+            mst: cleanMst,
+            mucDoRuiRo: 'CHUA_XAC_THUC',
+            captchaAttempts: attemptNum,
+            warning: is429
+              ? `Cổng GDT đang giới hạn tần suất (HTTP 429) khi gửi form. Tự động tạm nghỉ ${retryAfterSec} giây rồi tra tiếp.`
+              : `Cổng GDT trả về lỗi HTTP ${postRes.status} khi gửi form.`,
+          }),
+          ...(is429 ? { retryAfterSec } : {}),
+        },
+        is429 ? 429 : postRes.status >= 500 ? 503 : 502,
         corsHeaders,
       );
     }
@@ -508,12 +543,32 @@ async function handleGdtSubmit(request, corsHeaders) {
       normPlain.includes('ma xac nhan khong dung') ||
       normPlain.includes('sai ma xac nhan')
     ) {
-      const fresh = await fetchGdtCaptchaPayload(
-        formMeta.captchaUrl,
-        pageUrl,
-        cookieHeader,
-        attemptNum + 1,
-      );
+      const wantRefresh = body?.fetchNextCaptcha !== false;
+      const fresh = wantRefresh
+        ? await fetchGdtCaptchaPayload(
+            formMeta.captchaUrl,
+            pageUrl,
+            cookieHeader,
+            attemptNum + 1,
+          )
+        : { ok: false, cookieHeader };
+      if (fresh.httpStatus === 429) {
+        return jsonResponse(
+          {
+            ...buildEmptyResult({
+              ok: false,
+              source: 'GDT',
+              mst: cleanMst,
+              mucDoRuiRo: 'CHUA_XAC_THUC',
+              captchaAttempts: attemptNum,
+              warning: fresh.error,
+            }),
+            retryAfterSec: fresh.retryAfterSec || 30,
+          },
+          429,
+          corsHeaders,
+        );
+      }
       return jsonResponse(
         {
           ok: false,
@@ -616,8 +671,9 @@ async function handleGdtSubmit(request, corsHeaders) {
       warning: '',
     };
 
-    // Chế độ HYBRID: bổ sung địa chỉ / tên quốc tế / tên viết tắt từ VietQR nếu thiếu
+    // Chế độ HYBRID: chỉ bổ sung VietQR trên Worker khi trình duyệt không tự làm giàu bằng IP cục bộ
     if (
+      !body?.skipWorkerVietqr &&
       provider === 'hybrid' &&
       entityType === 'dn' &&
       (!result.diaChi || !result.tenQuocTe || !result.tenVietTat)
@@ -692,15 +748,22 @@ async function lookupGdt(mst, entityType, env) {
     );
 
     if (!initRes.ok) {
+      const is429 = initRes.status === 429;
+      const retryAfterSec = is429
+        ? parseRetryAfterSeconds('', initRes.headers.get('retry-after'), 30)
+        : 0;
       return {
         ...buildEmptyResult({
           ok: false,
           source: 'GDT',
           mst,
           mucDoRuiRo: 'CHUA_XAC_THUC',
-          warning: `Cổng GDT phản hồi mã HTTP ${initRes.status}.`,
+          warning: is429
+            ? `Cổng GDT đang giới hạn tần suất (HTTP 429). Tự động tạm nghỉ ${retryAfterSec} giây rồi thử lại.`
+            : `Cổng GDT phản hồi mã HTTP ${initRes.status}.`,
         }),
-        httpStatus: initRes.status >= 500 ? 503 : 502,
+        ...(is429 ? { retryAfterSec } : {}),
+        httpStatus: is429 ? 429 : initRes.status >= 500 ? 503 : 502,
       };
     }
 
@@ -746,6 +809,21 @@ async function lookupGdt(mst, entityType, env) {
       );
 
       if (!capRes.ok) {
+        if (capRes.status === 429) {
+          const retryAfterSec = parseRetryAfterSeconds('', capRes.headers.get('retry-after'), 30);
+          return {
+            ...buildEmptyResult({
+              ok: false,
+              source: 'GDT',
+              mst,
+              mucDoRuiRo: 'CHUA_XAC_THUC',
+              captchaAttempts: attempts,
+              warning: `Cổng GDT đang giới hạn tần suất (HTTP 429) khi tải CAPTCHA. Tạm nghỉ ${retryAfterSec} giây.`,
+            }),
+            retryAfterSec,
+            httpStatus: 429,
+          };
+        }
         lastWarning = `Không tải được ảnh CAPTCHA (HTTP ${capRes.status}).`;
         continue;
       }
@@ -821,6 +899,21 @@ async function lookupGdt(mst, entityType, env) {
       );
 
       if (!postRes.ok) {
+        if (postRes.status === 429) {
+          const retryAfterSec = parseRetryAfterSeconds('', postRes.headers.get('retry-after'), 30);
+          return {
+            ...buildEmptyResult({
+              ok: false,
+              source: 'GDT',
+              mst,
+              mucDoRuiRo: 'CHUA_XAC_THUC',
+              captchaAttempts: attempts,
+              warning: `Cổng GDT đang giới hạn tần suất (HTTP 429) khi gửi form. Tự động tạm nghỉ ${retryAfterSec} giây rồi tra tiếp.`,
+            }),
+            retryAfterSec,
+            httpStatus: 429,
+          };
+        }
         lastWarning = `Cổng GDT trả về lỗi HTTP ${postRes.status} khi gửi form.`;
         continue;
       }
@@ -1084,7 +1177,7 @@ function collectGeminiApiKeys(env) {
   return [...new Set(raw)];
 }
 
-function parseRetryAfterSeconds(message, headerVal) {
+function parseRetryAfterSeconds(message, headerVal, defaultSec = 45) {
   const fromHeader = Number(headerVal);
   if (Number.isFinite(fromHeader) && fromHeader > 0) {
     return Math.ceil(fromHeader);
@@ -1093,7 +1186,7 @@ function parseRetryAfterSeconds(message, headerVal) {
   if (match) {
     return Math.max(5, Math.ceil(Number(match[1])));
   }
-  return 45;
+  return defaultSec;
 }
 
 function detectImageMimeType(buffer, headerContentType) {
@@ -1556,13 +1649,23 @@ async function lookupVietQR(mst) {
     );
 
     if (!res.ok) {
-      return buildEmptyResult({
-        ok: false,
-        source: 'VIETQR',
-        mst,
-        mucDoRuiRo: 'CHUA_XAC_THUC',
-        warning: `VietQR API phản hồi lỗi HTTP ${res.status}.`,
-      });
+      const is429 = res.status === 429;
+      const retryAfterSec = is429
+        ? parseRetryAfterSeconds('', res.headers.get('retry-after'), 30)
+        : 0;
+      return {
+        ...buildEmptyResult({
+          ok: false,
+          source: 'VIETQR',
+          mst,
+          mucDoRuiRo: 'CHUA_XAC_THUC',
+          warning: is429
+            ? `VietQR API đang giới hạn tần suất (HTTP 429). Tạm nghỉ ${retryAfterSec} giây rồi thử lại.`
+            : `VietQR API phản hồi lỗi HTTP ${res.status}.`,
+        }),
+        ...(is429 ? { retryAfterSec } : {}),
+        httpStatus: is429 ? 429 : res.status >= 500 ? 503 : 502,
+      };
     }
 
     const json = await res.json();

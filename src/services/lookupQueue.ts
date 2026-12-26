@@ -122,8 +122,8 @@ export class LookupQueueEngine {
     const delayBetweenMs = settings.demoMode
       ? 120
       : isVietQrOnly
-        ? Math.max(settings.vietqrDelayMs, 250)
-        : Math.max(settings.gdtDelayMs, 800);
+        ? Math.max(settings.vietqrDelayMs, 350)
+        : Math.max(settings.gdtDelayMs, 1200);
 
     const emitProgress = () => {
       const elapsedSec = this.startedAt ? (Date.now() - this.startedAt) / 1000 : 0;
@@ -174,8 +174,12 @@ export class LookupQueueEngine {
             break;
           }
           const waitMs = Math.max(earliest - Date.now(), 150);
+          if (waitMs > 1500) {
+            this.currentMst = `Tạm nghỉ ${Math.ceil(waitMs / 1000)}s để hạ tải cổng thuế...`;
+            emitProgress();
+          }
           try {
-            await sleepWithAbort(Math.min(waitMs, 500), signal);
+            await sleepWithAbort(Math.min(waitMs, 1000), signal);
           } catch {
             break;
           }
@@ -210,7 +214,7 @@ export class LookupQueueEngine {
           }
         }
 
-        // 2. Gọi API Worker (hoặc Demo)
+        // 2. Gọi API Worker (hoặc Demo / VietQR trực tiếp)
         let networkCallMade = false;
         try {
           networkCallMade = true;
@@ -240,20 +244,22 @@ export class LookupQueueEngine {
             break;
           }
 
-          const isRetryable =
-            err instanceof TaxApiError ? err.retryable : false;
+          const isRetryable = err instanceof TaxApiError ? err.retryable : false;
+          const isRateLimit = err instanceof TaxApiError && err.httpStatus === 429;
+          const isCaptchaFail = err instanceof TaxApiError && err.httpStatus === 422;
+          const allowedRetries = isCaptchaFail ? 1 : MAX_RETRIES;
 
-          if (isRetryable && nextTask.retryCount < MAX_RETRIES) {
-            const isRateLimit = err instanceof TaxApiError && err.httpStatus === 429;
-            const retryAfterMs =
-              isRateLimit && err.retryAfterSec
-                ? Math.min((err.retryAfterSec + 2) * 1000, 65000)
+          if (isRetryable && nextTask.retryCount < allowedRetries) {
+            const retryAfterMs = isRateLimit
+              ? Math.min(((err.retryAfterSec || 30) + 2) * 1000, 65000)
+              : isCaptchaFail
+                ? 5000
                 : (RETRY_BACKOFF_MS[nextTask.retryCount] ??
                     RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1]);
 
             const resumeAt = Date.now() + retryAfterMs;
 
-            // Nếu gặp giới hạn tốc độ 429 -> giãn lịch cho cả các MST còn lại để tránh bắn tiếp vào hạn mức
+            // Nếu gặp giới hạn tốc độ 429 -> giãn lịch cho toàn bộ hàng đợi để tránh bị chặn IP
             if (isRateLimit) {
               for (const queued of this.queue) {
                 if (queued.notBefore < resumeAt) {

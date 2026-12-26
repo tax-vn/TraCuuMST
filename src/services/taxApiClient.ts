@@ -14,13 +14,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   workerUrl: '',
   demoMode: true, // Tự động bật sẵn chế độ Demo khi chưa gắn Worker (theo lựa chọn người dùng)
   provider: 'hybrid',
-  captchaSolverMode: 'local_only', // 100% giải CAPTCHA cục bộ trên trình duyệt (không cần API Key AI)
+  captchaSolverMode: 'local_first', // Ưu tiên giải cục bộ 2 tầng, dự phòng Worker AI nếu có
   cacheDays: 7,
   suggestLeadingZero: true,
   gdtConcurrency: 1,
-  gdtDelayMs: 1200,
+  gdtDelayMs: 2500, // Giãn cách 2.5s giữa các MST để tránh cổng GDT báo HTTP 429
   vietqrConcurrency: 2,
-  vietqrDelayMs: 500,
+  vietqrDelayMs: 600,
 };
 
 export function loadAppSettings(): AppSettings {
@@ -162,6 +162,7 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
 interface GdtSessionResponse {
   ok: boolean;
   error?: string;
+  retryAfterSec?: number;
   entityType?: EntityType;
   pageUrl?: string;
   cookieHeader?: string;
@@ -180,6 +181,7 @@ interface GdtSubmitResponse extends Partial<TaxLookupResult> {
   ok: boolean;
   wrongCaptcha?: boolean;
   error?: string;
+  retryAfterSec?: number;
   cookieHeader?: string;
   imageMimeType?: string;
   imageDataUrl?: string;
@@ -187,9 +189,109 @@ interface GdtSubmitResponse extends Partial<TaxLookupResult> {
 }
 
 /**
+ * Gọi trực tiếp VietQR Business API từ IP trình duyệt của người dùng
+ * để tránh hoàn toàn lỗi HTTP 429 do IP chia sẻ của Cloudflare Workers.
+ */
+async function fetchVietQRDirectFromBrowser(
+  mst: string,
+  signal?: AbortSignal,
+): Promise<TaxLookupResult> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener('abort', onParentAbort);
+  const timer = setTimeout(() => controller.abort(), 8000);
+
+  try {
+    const res = await fetch(`https://api.vietqr.io/v2/business/${encodeURIComponent(mst)}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    if (res.status === 429) {
+      const retryHeader = Number(res.headers.get('retry-after'));
+      const retryAfterSec = Number.isFinite(retryHeader) && retryHeader > 0 ? Math.ceil(retryHeader) : 30;
+      throw new TaxApiError(
+        `VietQR API đang giới hạn tần suất (HTTP 429). Tự động tạm nghỉ ${retryAfterSec} giây rồi tra tiếp.`,
+        429,
+        true,
+        retryAfterSec,
+      );
+    }
+
+    if (!res.ok) {
+      throw new TaxApiError(`VietQR API phản hồi lỗi HTTP ${res.status}.`, res.status, res.status >= 500);
+    }
+
+    const json = (await res.json()) as {
+      code?: string;
+      data?: {
+        id?: string;
+        name?: string;
+        internationalName?: string;
+        shortName?: string;
+        address?: string;
+      };
+    };
+
+    if (json?.code === '00' && json?.data) {
+      const d = json.data;
+      return {
+        ok: true,
+        found: true,
+        source: 'VIETQR',
+        mst: String(d.id || mst).trim(),
+        tenChinhThuc: String(d.name || '').trim(),
+        tenQuocTe: String(d.internationalName || '').trim(),
+        tenVietTat: String(d.shortName || '').trim(),
+        diaChi: String(d.address || '').trim(),
+        nguoiDaiDien: '',
+        coQuanThue: '',
+        ngayThayDoiThongTin: '',
+        tinhTrangGoc: '',
+        // BẮT BUỘC CHUA_XAC_THUC — tuyệt đối không tự gắn nhãn HOAT_DONG từ VietQR
+        mucDoRuiRo: 'CHUA_XAC_THUC',
+        captchaAttempts: 0,
+        fetchedAt: new Date().toISOString(),
+        warning:
+          'Dữ liệu từ VietQR chưa bao gồm trạng thái hoạt động thuế từ Tổng cục Thuế.',
+      };
+    }
+
+    return {
+      ok: true,
+      found: false,
+      source: 'VIETQR',
+      mst,
+      tenChinhThuc: '',
+      tenQuocTe: '',
+      tenVietTat: '',
+      diaChi: '',
+      nguoiDaiDien: '',
+      coQuanThue: '',
+      ngayThayDoiThongTin: '',
+      tinhTrangGoc: '',
+      mucDoRuiRo: 'KHONG_TIM_THAY',
+      captchaAttempts: 0,
+      fetchedAt: new Date().toISOString(),
+      warning: '',
+    };
+  } catch (err) {
+    if (err instanceof TaxApiError) throw err;
+    if (signal?.aborted) {
+      throw new TaxApiError('Đã dừng tra cứu theo yêu cầu.', 0, false);
+    }
+    throw new TaxApiError('Không thể gọi trực tiếp VietQR API từ trình duyệt.', 0, true);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
  * Gọi tra cứu 1 Mã số thuế (tự chuyển Chế độ Demo nếu bật demoMode).
- * Khi provider là GDT / HYBRID và captchaSolverMode là local_only / local_first:
- * trình duyệt tự tải ảnh CAPTCHA qua Worker và giải 100% cục bộ (SVG Vector + Tesseract.js).
+ * - Nguồn VietQR: gọi trực tiếp từ IP trình duyệt (tránh 429 IP dùng chung của Cloudflare).
+ * - Nguồn GDT / HYBRID: ưu tiên giải CAPTCHA cục bộ trên trình duyệt (SVG Vector + Tesseract.js).
  */
 export async function fetchTaxLookup(params: {
   mst: string;
@@ -207,21 +309,70 @@ export async function fetchTaxLookup(params: {
   }
 
   const { baseUrl } = resolveWorkerBaseUrl(settings);
-  const solverMode = settings.captchaSolverMode || 'local_only';
 
-  if (provider !== 'vietqr' && solverMode !== 'worker_ai') {
+  // Nguồn VietQR: không gọi cho CCCD 12 số; ưu tiên gọi thẳng từ IP trình duyệt của người dùng
+  if (provider === 'vietqr') {
+    if (entityType === 'cn') {
+      return {
+        ok: true,
+        found: false,
+        source: 'VIETQR',
+        mst,
+        tenChinhThuc: '',
+        tenQuocTe: '',
+        tenVietTat: '',
+        diaChi: '',
+        nguoiDaiDien: '',
+        coQuanThue: '',
+        ngayThayDoiThongTin: '',
+        tinhTrangGoc: '',
+        mucDoRuiRo: 'KHONG_TIM_THAY',
+        captchaAttempts: 0,
+        fetchedAt: new Date().toISOString(),
+        warning:
+          'VietQR chỉ hỗ trợ MST doanh nghiệp (10/13 số). Hãy chọn nguồn Kết hợp hoặc Tổng cục Thuế để tra CCCD cá nhân 12 số.',
+      };
+    }
+
     try {
-      return await fetchTaxLookupViaLocalCaptcha({
+      return await fetchVietQRDirectFromBrowser(mst, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // Nếu chính VietQR báo 429 -> trả thẳng 429 để hàng đợi tự tạm nghỉ, không bắn tiếp lên Worker
+      if (err instanceof TaxApiError && err.httpStatus === 429) {
+        throw err;
+      }
+      // Dự phòng qua Worker nếu trình duyệt bị tường lửa chặn api.vietqr.io
+      return fetchTaxLookupViaWorker({
         baseUrl,
         mst,
         provider,
         entityType,
-        maxAttempts: solverMode === 'local_only' ? 6 : 4,
         signal,
       });
+    }
+  }
+
+  const solverMode = settings.captchaSolverMode || 'local_first';
+
+  if (solverMode !== 'worker_ai') {
+    try {
+      const localResult = await fetchTaxLookupViaLocalCaptcha({
+        baseUrl,
+        mst,
+        provider,
+        entityType,
+        maxAttempts: solverMode === 'local_only' ? 3 : 2,
+        signal,
+      });
+      return await enrichHybridWithBrowserVietQR(localResult, provider, entityType, mst, signal);
     } catch (err) {
       if (signal?.aborted) throw err;
-      // Nếu người dùng chọn chế độ local_first -> chỉ dự phòng sang Worker AI khi cục bộ không qua
+      // Nếu cổng GDT đang báo HTTP 429 -> dừng ngay, KHÔNG gọi tiếp Worker để tránh bị chặn nặng hơn
+      if (err instanceof TaxApiError && err.httpStatus === 429) {
+        throw err;
+      }
+      // Nếu người dùng chọn chế độ local_first -> chỉ dự phòng sang Worker AI khi cục bộ không đọc được ảnh
       if (solverMode === 'local_first') {
         return fetchTaxLookupViaWorker({
           baseUrl,
@@ -242,6 +393,43 @@ export async function fetchTaxLookup(params: {
     entityType,
     signal,
   });
+}
+
+async function enrichHybridWithBrowserVietQR(
+  result: TaxLookupResult,
+  provider: ProviderMode,
+  entityType: EntityType,
+  mst: string,
+  signal?: AbortSignal,
+): Promise<TaxLookupResult> {
+  if (
+    provider !== 'hybrid' ||
+    entityType !== 'dn' ||
+    !result.found ||
+    (result.diaChi && result.tenQuocTe && result.tenVietTat)
+  ) {
+    return result;
+  }
+
+  try {
+    const vq = await fetchVietQRDirectFromBrowser(mst, signal);
+    if (vq.ok && vq.found) {
+      return {
+        ...result,
+        source: 'HYBRID',
+        tenChinhThuc: result.tenChinhThuc || vq.tenChinhThuc,
+        tenQuocTe: result.tenQuocTe || vq.tenQuocTe,
+        tenVietTat: result.tenVietTat || vq.tenVietTat,
+        diaChi: result.diaChi || vq.diaChi,
+        tinhTrangGoc: result.tinhTrangGoc,
+        mucDoRuiRo: result.mucDoRuiRo,
+        coQuanThue: result.coQuanThue,
+      };
+    }
+  } catch {
+    // Bỏ qua lỗi bổ sung VietQR, giữ nguyên 100% dữ liệu GDT
+  }
+  return result;
 }
 
 async function fetchTaxLookupViaLocalCaptcha(params: {
@@ -279,6 +467,11 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
       sessionRes.data.error || `Không mở được phiên GDT (HTTP ${sessionRes.status}).`,
       sessionRes.status,
       retryable,
+      typeof sessionRes.data.retryAfterSec === 'number'
+        ? sessionRes.data.retryAfterSec
+        : sessionRes.status === 429
+          ? 30
+          : undefined,
     );
   }
 
@@ -291,6 +484,11 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (signal?.aborted) {
       throw new TaxApiError('Đã dừng tra cứu theo yêu cầu.', 0, false);
+    }
+
+    // Nghỉ lịch sự 1.8 giây trước các lần thử lại để tránh cổng GDT báo HTTP 429
+    if (attempt > 1) {
+      await sleepWithAbort(1800, signal);
     }
 
     // Bước 2: Giải CAPTCHA 100% cục bộ bằng Pipeline 2 tầng (SVG Template -> Tesseract.js)
@@ -323,6 +521,8 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
           cookieHeader,
           formMeta,
           attempt,
+          fetchNextCaptcha: attempt < maxAttempts,
+          skipWorkerVietqr: true,
         }),
       },
       25000,
@@ -360,6 +560,11 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
       payload.warning || payload.error || `Lỗi từ Worker (HTTP ${submitRes.status}).`,
       submitRes.status,
       retryable,
+      typeof payload.retryAfterSec === 'number'
+        ? payload.retryAfterSec
+        : submitRes.status === 429
+          ? 30
+          : undefined,
     );
   }
 
