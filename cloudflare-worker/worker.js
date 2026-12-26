@@ -2052,14 +2052,20 @@ function extractCookieHeader(headers) {
     const combined = headers.get('set-cookie');
     if (combined) {
       // Tách an toàn không cắt nhầm dấu phẩy trong Expires=Wed, 21 Oct ...
-      rawCookies = combined.split(/,(?=\s*[a-zA-Z0-9_-]+=)/);
+      rawCookies = combined.split(/,(?=\s*[a-zA-Z0-9_.-]+=)/);
     }
   }
 
   const pairs = [];
   for (const raw of rawCookies) {
-    const firstPart = String(raw).split(';')[0].trim();
-    if (firstPart && firstPart.includes('=')) {
+    const str = String(raw);
+    // Bỏ qua cookie xóa phiên (expires quá khứ hoặc max-age=0)
+    if (/\bmax-age\s*=\s*0\b/i.test(str) || /\bexpires\s*=\s*[^;]*(?:1970|1999|2000)/i.test(str)) {
+      continue;
+    }
+    const firstPart = str.split(';')[0].trim();
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx > 0 && firstPart.slice(eqIdx + 1).trim() !== '') {
       pairs.push(firstPart);
     }
   }
@@ -2075,7 +2081,7 @@ function mergeCookieStrings(existing, incoming) {
       if (idx > 0) {
         const k = part.slice(0, idx).trim();
         const v = part.slice(idx + 1).trim();
-        if (k) map.set(k, v);
+        if (k && v !== '') map.set(k, v);
       }
     }
   }
@@ -2208,22 +2214,90 @@ const DKKD_TAB_CONFIG = {
   },
 };
 
-function dkkdHeaders(cookieHeader, isPost = false) {
+function dkkdHeaders(cookieHeader, isPost = false, sameOrigin = false) {
   const headers = {
     'User-Agent': BROWSER_UA,
     Accept:
-      'text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8',
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
     'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-    Referer: DKKD_ANNOUNCEMENTS_URL,
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': isPost || sameOrigin ? 'same-origin' : 'none',
+    'Sec-Fetch-User': '?1',
+    'Sec-Ch-Ua': '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'Sec-Ch-Ua-Mobile': '?0',
+    'Sec-Ch-Ua-Platform': '"Windows"',
   };
+  if (isPost || sameOrigin) {
+    headers.Referer = DKKD_ANNOUNCEMENTS_URL;
+  }
   if (cookieHeader) {
     headers.Cookie = cookieHeader;
   }
   if (isPost) {
-    headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
     headers.Origin = DKKD_ORIGIN;
   }
   return headers;
+}
+
+/**
+ * Gửi request tới cổng ĐKKD có tự động giữ Cookie qua chuỗi 307 (BPC) -> 302 (fw_auth / TCS_VIBRIP3) -> 200 OK.
+ * Lưu ý: fetch() mặc định của Cloudflare Workers KHÔNG tự mang Set-Cookie khi follow redirect nên phải xử lý thủ công!
+ */
+async function fetchDkkdWithCookies(targetUrl, options, initialCookie = '', timeoutMs = 12000) {
+  let currentUrl = targetUrl;
+  let method = (options.method || 'GET').toUpperCase();
+  let body = options.body;
+  let cookieHeader = initialCookie || '';
+  let sameOrigin = Boolean(options.sameOrigin);
+
+  for (let hop = 0; hop < 6; hop++) {
+    const isPost = method === 'POST';
+    const res = await fetchWithTimeout(
+      currentUrl,
+      {
+        method,
+        headers: dkkdHeaders(cookieHeader, isPost, sameOrigin),
+        ...(isPost && body !== undefined ? { body } : {}),
+        redirect: 'manual',
+      },
+      timeoutMs,
+    );
+
+    const newCookies = extractCookieHeader(res.headers);
+    if (newCookies) {
+      cookieHeader = mergeCookieStrings(cookieHeader, newCookies);
+    }
+
+    const status = res.status;
+    const location = res.headers.get('location');
+    if (location && (status === 301 || status === 302 || status === 303 || status === 307 || status === 308)) {
+      try {
+        currentUrl = new URL(location, currentUrl).toString();
+      } catch {
+        return { res, cookieHeader, finalUrl: currentUrl };
+      }
+      sameOrigin = true;
+      // 301/302/303 chuyển về GET theo chuẩn trình duyệt; 307/308 giữ nguyên method & body
+      if (status === 301 || status === 302 || status === 303) {
+        method = 'GET';
+        body = undefined;
+      }
+      // Đọc bỏ body redirect nhỏ để giải phóng kết nối sạch trên Cloudflare Worker
+      try {
+        await res.arrayBuffer();
+      } catch {
+        // ignore
+      }
+      continue;
+    }
+
+    return { res, cookieHeader, finalUrl: currentUrl };
+  }
+
+  throw new Error('Quá số lần chuyển hướng cookie từ cổng ĐKKD.');
 }
 
 function isDkkdBlockedHtml(status, html) {
@@ -2234,6 +2308,7 @@ function isDkkdBlockedHtml(status, html) {
     sample.includes('just a moment') ||
     sample.includes('cf-browser-verification') ||
     sample.includes('access denied') ||
+    sample.includes('truy cập bị từ chối') ||
     sample.includes('request rejected') ||
     sample.includes('incapsula') ||
     sample.includes('the requested url was rejected')
@@ -2294,8 +2369,9 @@ function findDkkdTabControl(html, tabId) {
     return cfg.matchKeywords.some((kw) => norm.includes(kw));
   };
 
-  // 1. Tìm trong thẻ <a> có __doPostBack('target','arg')
+  // 1. Ưu tiên tuyệt đối thẻ <a> của thanh TAB ĐKKD (LnkActiveAnnType / RptProdGroups) để không khớp nhầm menu điều hướng
   const anchorRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  const candidates = [];
   let m;
   while ((m = anchorRegex.exec(html)) !== null) {
     const attrs = m[1];
@@ -2304,29 +2380,39 @@ function findDkkdTabControl(html, tabId) {
     const labelText = innerText || (titleMatch ? decodeHtmlEntities(titleMatch[1]) : '');
     if (!matchesLabel(labelText)) continue;
 
+    const decodedAttrs = decodeHtmlEntities(attrs);
     const pbMatch =
-      /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(
-        decodeHtmlEntities(attrs),
-      );
+      /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(decodedAttrs);
     if (pbMatch) {
-      return {
+      const target = pbMatch[1];
+      const isTabLink = /LnkActiveAnnType|RptProdGroups/i.test(target) || /LnkActiveAnnType/i.test(decodedAttrs);
+      const isMenuLink = /Menu/i.test(target) || /AspNet-Menu-Link/i.test(decodedAttrs);
+      if (isMenuLink && !isTabLink) continue;
+      candidates.push({
+        priority: isTabLink ? 0 : 1,
         kind: 'postback',
-        eventTarget: pbMatch[1],
+        eventTarget: target,
         eventArgument: pbMatch[2] || '',
-        isActive: /\bactive\b|\bselected\b|\bcurrent\b/i.test(attrs),
-      };
+        isActive: /\bactive\b|\bselected\b|\bcurrent\b/i.test(decodedAttrs),
+      });
+      continue;
     }
-    const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const hrefMatch = /\bhref\s*=\s*["']([^"']+)["']/i.exec(decodedAttrs);
     if (hrefMatch && !hrefMatch[1].startsWith('javascript:') && !hrefMatch[1].startsWith('#')) {
       try {
-        return {
+        candidates.push({
+          priority: 2,
           kind: 'link',
-          url: new URL(decodeHtmlEntities(hrefMatch[1]), DKKD_ANNOUNCEMENTS_URL).toString(),
-        };
+          url: new URL(hrefMatch[1], DKKD_ANNOUNCEMENTS_URL).toString(),
+        });
       } catch {
         // ignore
       }
     }
+  }
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => a.priority - b.priority);
+    return candidates[0];
   }
 
   // 2. Tìm trong <input type="submit|button"> có value khớp nhãn TAB
@@ -2403,44 +2489,48 @@ function detectDkkdHasNextPage(html, currentPage) {
 }
 
 async function openDkkdPageState(tabId, page) {
-  let cookieHeader = '';
-  const initialRes = await fetchWithTimeout(
+  const initStep = await fetchDkkdWithCookies(
     DKKD_ANNOUNCEMENTS_URL,
-    { method: 'GET', headers: dkkdHeaders('', false) },
-    10000,
+    { method: 'GET', sameOrigin: false },
+    '',
+    12000,
   );
-  cookieHeader = mergeCookieStrings(cookieHeader, extractCookieHeader(initialRes.headers));
-  let html = await initialRes.text();
+  let cookieHeader = initStep.cookieHeader;
+  let html = await initStep.res.text();
 
-  if (isDkkdBlockedHtml(initialRes.status, html)) {
+  if (isDkkdBlockedHtml(initStep.res.status, html)) {
     return {
       ok: false,
       code: 'DKKD_BLOCKED',
-      error: `Cổng Bố cáo Điện tử ĐKKD tạm chặn truy cập tự động từ IP máy chủ (HTTP ${initialRes.status}). Hãy dùng chế độ Dự phòng (Copy/Paste hoặc Bookmarklet).`,
+      error: `Cổng Bố cáo Điện tử ĐKKD từ chối truy cập từ IP máy chủ (HTTP ${initStep.res.status}). Hãy dùng chế độ Dự phòng (Copy/Paste hoặc Bookmarklet).`,
     };
   }
 
-  let currentUrl = extractFormActionUrl(html, DKKD_ANNOUNCEMENTS_URL);
+  let currentUrl = extractFormActionUrl(html, initStep.finalUrl || DKKD_ANNOUNCEMENTS_URL);
 
-  // Chuyển sang TAB yêu cầu nếu không phải TAB đang hiển thị mặc định
-  const tabControl = findDkkdTabControl(html, tabId);
+  // Trang mặc định mở lên đã là TAB 1 (DANG_KY_MOI) -> không cần POST thừa nếu yêu cầu DANG_KY_MOI
+  const isDefaultTabAlreadyLoaded =
+    tabId === 'DANG_KY_MOI' && /ctl00_C_CtlList_ctl02_DivNew/i.test(html);
+
+  const tabControl = isDefaultTabAlreadyLoaded ? null : findDkkdTabControl(html, tabId);
   if (tabControl && !tabControl.isActive) {
     if (tabControl.kind === 'link' && tabControl.url) {
-      const tabRes = await fetchWithTimeout(
+      const tabStep = await fetchDkkdWithCookies(
         tabControl.url,
-        { method: 'GET', headers: dkkdHeaders(cookieHeader, false) },
-        10000,
+        { method: 'GET', sameOrigin: true },
+        cookieHeader,
+        12000,
       );
-      cookieHeader = mergeCookieStrings(cookieHeader, extractCookieHeader(tabRes.headers));
-      html = await tabRes.text();
-      if (isDkkdBlockedHtml(tabRes.status, html)) {
+      cookieHeader = tabStep.cookieHeader;
+      html = await tabStep.res.text();
+      if (isDkkdBlockedHtml(tabStep.res.status, html)) {
         return {
           ok: false,
           code: 'DKKD_BLOCKED',
-          error: `Cổng ĐKKD từ chối khi chuyển TAB (HTTP ${tabRes.status}).`,
+          error: `Cổng ĐKKD từ chối khi chuyển TAB (HTTP ${tabStep.res.status}).`,
         };
       }
-      currentUrl = extractFormActionUrl(html, tabControl.url);
+      currentUrl = extractFormActionUrl(html, tabStep.finalUrl || tabControl.url);
     } else if (tabControl.kind === 'postback' || tabControl.kind === 'submit') {
       const fields = extractAspNetFormFields(html);
       const body = new URLSearchParams();
@@ -2456,25 +2546,22 @@ async function openDkkdPageState(tabId, page) {
         body.set(tabControl.inputName, tabControl.inputValue || '');
       }
 
-      const postRes = await fetchWithTimeout(
+      const postStep = await fetchDkkdWithCookies(
         currentUrl,
-        {
-          method: 'POST',
-          headers: dkkdHeaders(cookieHeader, true),
-          body: body.toString(),
-        },
-        10000,
+        { method: 'POST', body: body.toString(), sameOrigin: true },
+        cookieHeader,
+        12000,
       );
-      cookieHeader = mergeCookieStrings(cookieHeader, extractCookieHeader(postRes.headers));
-      html = await postRes.text();
-      if (isDkkdBlockedHtml(postRes.status, html)) {
+      cookieHeader = postStep.cookieHeader;
+      html = await postStep.res.text();
+      if (isDkkdBlockedHtml(postStep.res.status, html)) {
         return {
           ok: false,
           code: 'DKKD_BLOCKED',
-          error: `Cổng ĐKKD chặn truy vấn chuyển TAB ${DKKD_TAB_CONFIG[tabId]?.label || tabId} (HTTP ${postRes.status}).`,
+          error: `Cổng ĐKKD chặn truy vấn chuyển TAB ${DKKD_TAB_CONFIG[tabId]?.label || tabId} (HTTP ${postStep.res.status}).`,
         };
       }
-      currentUrl = extractFormActionUrl(html, currentUrl);
+      currentUrl = extractFormActionUrl(html, postStep.finalUrl || currentUrl);
     }
   }
 
@@ -2490,29 +2577,35 @@ async function openDkkdPageState(tabId, page) {
       body.set('__EVENTTARGET', pageControl.eventTarget);
       body.set('__EVENTARGUMENT', pageControl.eventArgument);
 
-      const pageRes = await fetchWithTimeout(
+      const pageStep = await fetchDkkdWithCookies(
         currentUrl,
-        {
-          method: 'POST',
-          headers: dkkdHeaders(cookieHeader, true),
-          body: body.toString(),
-        },
-        10000,
+        { method: 'POST', body: body.toString(), sameOrigin: true },
+        cookieHeader,
+        12000,
       );
-      cookieHeader = mergeCookieStrings(cookieHeader, extractCookieHeader(pageRes.headers));
-      html = await pageRes.text();
-      if (isDkkdBlockedHtml(pageRes.status, html)) {
+      cookieHeader = pageStep.cookieHeader;
+      html = await pageStep.res.text();
+      if (isDkkdBlockedHtml(pageStep.res.status, html)) {
         return {
           ok: false,
           code: 'DKKD_BLOCKED',
-          error: `Cổng ĐKKD chặn chuyển sang trang ${page} (HTTP ${pageRes.status}).`,
+          error: `Cổng ĐKKD chặn chuyển sang trang ${page} (HTTP ${pageStep.res.status}).`,
         };
       }
-      currentUrl = extractFormActionUrl(html, currentUrl);
+      if (/goLogin=1|đăng nhập tài khoản/i.test(html)) {
+        return {
+          ok: true,
+          html: '',
+          cookieHeader,
+          currentUrl,
+          loginRequiredForPagination: true,
+        };
+      }
+      currentUrl = extractFormActionUrl(html, pageStep.finalUrl || currentUrl);
     }
   }
 
-  return { ok: true, html, cookieHeader, currentUrl };
+  return { ok: true, html, cookieHeader, currentUrl, loginRequiredForPagination: false };
 }
 
 function parseDkkdAnnouncementRows(html, tabId) {
@@ -2525,12 +2618,18 @@ function parseDkkdAnnouncementRows(html, tabId) {
 
   while ((trMatch = trRegex.exec(html)) !== null) {
     const rowHtml = trMatch[1];
-    // Chỉ xử lý dòng có chứa MÃ SỐ DN / MSDN (10 hoặc 13 chữ số)
+    // Chỉ xử lý dòng có chứa MÃ SỐ DN / MSDN hoặc thẻ enterprise_code (TAB 7 HTX dùng ": 2200776555")
     const rowPlain = cleanHtmlText(rowHtml);
+    const enterpriseCodeMatch =
+      /<div[^>]*class\s*=\s*["'][^"']*enterprise_code[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(
+        rowHtml,
+      );
+    const codeText = enterpriseCodeMatch ? cleanHtmlText(enterpriseCodeMatch[1]) : '';
     const mstMatch =
       /(?:M[ÃA]\s*S[ỐO]\s*DN|M[ÃA]\s*S[ỐO]\s*DOANH\s*NGHI[ỆE]P|MSDN|MST)\s*[:\-]?\s*(\d{10}(?:\s*-\s*\d{3})?)/i.exec(
         rowPlain,
-      );
+      ) ||
+      (codeText ? /(\d{10}(?:\s*-\s*\d{3})?)/.exec(codeText) : null);
     if (!mstMatch) continue;
 
     const mst = normalizeMstInput(mstMatch[1]);
@@ -2563,18 +2662,26 @@ function parseDkkdAnnouncementRows(html, tabId) {
       }
     }
 
-    // 2. Cột Tên doanh nghiệp + MÃ SỐ DN
-    const companyCellIndex = cells.findIndex((c) =>
-      /(?:M[ÃA]\s*S[ỐO]\s*DN|MSDN|MST)\s*[:\-]?\s*\d{10}/i.test(c.text),
+    // 2. Cột Tên doanh nghiệp + MÃ SỐ DN / HTX
+    const enterpriseNameMatch =
+      /<p[^>]*class\s*=\s*["'][^"']*enterprise_name[^"']*["'][^>]*>([\s\S]*?)<\/p>/i.exec(
+        rowHtml,
+      );
+    const companyCellIndex = cells.findIndex(
+      (c) =>
+        /enterprise_code|enterprise_name/i.test(c.html) ||
+        /(?:M[ÃA]\s*S[ỐO]\s*DN|MSDN|MST)\s*[:\-]?\s*\d{10}/i.test(c.text),
     );
     const companyCell = companyCellIndex >= 0 ? cells[companyCellIndex] : cells[1];
-    let tenDoanhNghiep = companyCell.text
-      .replace(
-        /(?:M[ÃA]\s*S[ỐO]\s*DN|M[ÃA]\s*S[ỐO]\s*DOANH\s*NGHI[ỆE]P|MSDN|MST)\s*[:\-]?\s*\d{10}(?:\s*-\s*\d{3})?.*/i,
-        '',
-      )
-      .replace(/\s+/g, ' ')
-      .trim();
+    let tenDoanhNghiep = enterpriseNameMatch
+      ? cleanHtmlText(enterpriseNameMatch[1])
+      : companyCell.text
+          .replace(
+            /(?:M[ÃA]\s*S[ỐO]\s*DN|M[ÃA]\s*S[ỐO]\s*DOANH\s*NGHI[ỆE]P|MSDN|MST)?\s*[:\-]?\s*\d{10}(?:\s*-\s*\d{3})?.*/i,
+            '',
+          )
+          .replace(/\s+/g, ' ')
+          .trim();
 
     // 3. Địa điểm (thường ở cột ngay sau cột Tên doanh nghiệp)
     let diaDiem = '';
@@ -2685,6 +2792,22 @@ async function handleDkkdScan(url, corsHeaders) {
       );
     }
 
+    if (state.loginRequiredForPagination) {
+      return jsonResponse(
+        {
+          ok: true,
+          tab,
+          page,
+          totalFound: 0,
+          hasNextPage: false,
+          items: [],
+          scannedAt: new Date().toISOString(),
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
     const items = parseDkkdAnnouncementRows(state.html, tab);
     if (items.length === 0) {
       const hasTable = /<table\b/i.test(state.html);
@@ -2783,11 +2906,13 @@ async function handleDkkdPdf(url, corsHeaders) {
         );
       }
 
-      const directRes = await fetchWithTimeout(
+      const directStep = await fetchDkkdWithCookies(
         detailUrl,
-        { method: 'GET', headers: dkkdHeaders('', false) },
+        { method: 'GET', sameOrigin: false },
+        '',
         12000,
       );
+      const directRes = directStep.res;
       const ct = directRes.headers.get('content-type') || '';
       const buf = await directRes.arrayBuffer();
 
@@ -2812,14 +2937,14 @@ async function handleDkkdPdf(url, corsHeaders) {
         if (embeddedMatch) {
           const pdfCandidate = new URL(decodeHtmlEntities(embeddedMatch[1]), detailUrl).toString();
           if (isAllowedDkkdUrl(pdfCandidate)) {
-            const cookie = extractCookieHeader(directRes.headers);
-            const subRes = await fetchWithTimeout(
+            const subStep = await fetchDkkdWithCookies(
               pdfCandidate,
-              { method: 'GET', headers: dkkdHeaders(cookie, false) },
+              { method: 'GET', sameOrigin: true },
+              directStep.cookieHeader,
               12000,
             );
-            const subBuf = await subRes.arrayBuffer();
-            if (subRes.ok && isPdfBuffer(subBuf, subRes.headers.get('content-type') || '')) {
+            const subBuf = await subStep.res.arrayBuffer();
+            if (subStep.res.ok && isPdfBuffer(subBuf, subStep.res.headers.get('content-type') || '')) {
               return new Response(subBuf, {
                 status: 200,
                 headers: {
@@ -2860,15 +2985,13 @@ async function handleDkkdPdf(url, corsHeaders) {
         body.set(`${inputName}.y`, '8');
       }
 
-      const pdfRes = await fetchWithTimeout(
+      const pdfStep = await fetchDkkdWithCookies(
         state.currentUrl,
-        {
-          method: 'POST',
-          headers: dkkdHeaders(state.cookieHeader, true),
-          body: body.toString(),
-        },
+        { method: 'POST', body: body.toString(), sameOrigin: true },
+        state.cookieHeader,
         12000,
       );
+      const pdfRes = pdfStep.res;
       const ct = pdfRes.headers.get('content-type') || '';
       const buf = await pdfRes.arrayBuffer();
       if (pdfRes.ok && isPdfBuffer(buf, ct)) {
@@ -2880,6 +3003,23 @@ async function handleDkkdPdf(url, corsHeaders) {
             ...corsHeaders,
           },
         });
+      }
+
+      // Kiểm tra xem cổng ĐKKD có yêu cầu đăng nhập tài khoản để mở PDF nút Xem hay không
+      if (ct.includes('text/html')) {
+        const respHtml = new TextDecoder().decode(buf);
+        if (/goLogin=1|đăng nhập tài khoản/i.test(respHtml)) {
+          return jsonResponse(
+            {
+              ok: false,
+              code: 'PDF_LOGIN_REQUIRED',
+              error:
+                'Cổng ĐKKD yêu cầu đăng nhập tài khoản VNeID/ĐKKD để mở file PDF từ nút Xem. Hãy tải file PDF từ trình duyệt đã đăng nhập rồi kéo-thả vào mục "Kéo-thả hàng loạt file PDF Bố cáo" (Dự phòng) để trích SĐT & Email tự động.',
+            },
+            401,
+            corsHeaders,
+          );
+        }
       }
     }
 
