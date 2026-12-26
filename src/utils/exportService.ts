@@ -1,5 +1,11 @@
 import * as XLSX from 'xlsx';
-import type { BatchRow, MisaObjectType, RiskLevel } from '../types';
+import type {
+  BatchRow,
+  CompanyEmailRecord,
+  CompanyPhoneRecord,
+  MisaObjectType,
+  RiskLevel,
+} from '../types';
 import { resolveTaxAuthority } from './taxAuthorityResolver';
 import { formatRegistrationDate, resolveBusinessType } from './enterpriseClassifier';
 
@@ -7,6 +13,10 @@ export interface ExportOptions {
   mode: 'append' | 'report3Sheets';
   misaObjectType: MisaObjectType;
   baseFileName?: string;
+  includeEmail?: boolean;
+  includePhone?: boolean;
+  internalEmails?: Record<string, CompanyEmailRecord>;
+  internalPhones?: Record<string, CompanyPhoneRecord>;
 }
 
 const RISK_LABEL_MAP: Record<RiskLevel, string> = {
@@ -58,8 +68,26 @@ function getNameMatchLabel(row: BatchRow): string {
     : `Khớp (${row.nameSimilarity}%)`;
 }
 
+function resolveExportEmail(row: BatchRow, options: ExportOptions): string {
+  if (!options.includeEmail) return '';
+  const key = (row.result?.mst || row.mstChuan || '').trim();
+  const internal =
+    options.internalEmails?.[key] ||
+    (row.mstChuan ? options.internalEmails?.[row.mstChuan] : undefined);
+  return internal?.email || row.result?.email || '';
+}
+
+function resolveExportPhone(row: BatchRow, options: ExportOptions): string {
+  if (!options.includePhone) return '';
+  const key = (row.result?.mst || row.mstChuan || '').trim();
+  const internal =
+    options.internalPhones?.[key] ||
+    (row.mstChuan ? options.internalPhones?.[row.mstChuan] : undefined);
+  return internal?.phone || row.result?.soDienThoai || '';
+}
+
 /**
- * Ép kiểu chuỗi văn bản (t: 's', z: '@') cho các cột chứa MST / Mã đối tượng
+ * Ép kiểu chuỗi văn bản (t: 's', z: '@') cho các cột chứa MST / Mã đối tượng / Số điện thoại
  * để Excel tuyệt đối không làm mất số 0 đầu hay chuyển sang dạng khoa học (3.169E+09).
  */
 function enforceTextColumns(ws: XLSX.WorkSheet, textColumnIndices: number[]) {
@@ -87,6 +115,7 @@ function setColumnWidths(ws: XLSX.WorkSheet, widths: number[]) {
  * Xuất file Excel .xlsx chuẩn kế toán với 2 chế độ:
  * 1. Nối vào file gốc (giữ 100% cột/dòng gốc)
  * 2. Báo cáo tổng hợp 3 sheet sạch (KetQua_TongHop, CanhBao_RuiRo, DM_DoiTuong_GoiY)
+ * Cột Email và Số điện thoại chỉ được xuất khi options.includeEmail / options.includePhone === true.
  */
 export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) {
   const wb = XLSX.utils.book_new();
@@ -94,6 +123,9 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
   const cleanBase = (options.baseFileName || 'TraCuuMST_Pro')
     .replace(/\.[^.]+$/, '')
     .replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  const includeEmail = Boolean(options.includeEmail);
+  const includePhone = Boolean(options.includePhone);
 
   if (options.mode === 'append') {
     const hasOriginalCols = rows.some(
@@ -109,6 +141,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       'Tên chính thức (Thuế/VietQR)',
       'Loại hình doanh nghiệp',
       'Người đại diện pháp luật',
+      ...(includeEmail ? ['Email doanh nghiệp'] : []),
+      ...(includePhone ? ['Số điện thoại'] : []),
       'Ngày đăng ký',
       'Đối chiếu tên gốc',
       'Địa chỉ trụ sở',
@@ -146,6 +180,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
             )
           : '',
         row.result?.nguoiDaiDien || '',
+        ...(includeEmail ? [resolveExportEmail(row, options)] : []),
+        ...(includePhone ? [resolveExportPhone(row, options)] : []),
         formatRegistrationDate(row.result?.ngayDangKy),
         getNameMatchLabel(row),
         row.result?.diaChi || '',
@@ -166,8 +202,12 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
 
-    // Xác định tất cả các cột gốc liên quan đến MST / Mã + cột MST chuẩn để ép chuỗi '@'
+    // Xác định tất cả các cột gốc liên quan đến MST / Mã + cột MST chuẩn + cột SĐT để ép chuỗi '@'
     const textCols: number[] = [originalHeaders.length]; // Cột "MST chuẩn"
+    if (includePhone) {
+      const phoneColIdx = originalHeaders.length + 5 + (includeEmail ? 1 : 0);
+      textCols.push(phoneColIdx);
+    }
     originalHeaders.forEach((h, i) => {
       const low = h.toLowerCase();
       if (
@@ -175,7 +215,10 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
         low.includes('mã') ||
         low.includes('ma ') ||
         low.includes('tax') ||
-        low.includes('code')
+        low.includes('code') ||
+        low.includes('điện thoại') ||
+        low.includes('phone') ||
+        low.includes('sđt')
       ) {
         textCols.push(i);
       }
@@ -188,6 +231,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       40,
       28,
       22,
+      ...(includeEmail ? [28] : []),
+      ...(includePhone ? [18] : []),
       15,
       18,
       48,
@@ -213,6 +258,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
     'Kiểm tra cấu trúc',
     'Tên chính thức',
     'Người đại diện pháp luật',
+    ...(includeEmail ? ['Email doanh nghiệp'] : []),
+    ...(includePhone ? ['Số điện thoại'] : []),
     'Ngày đăng ký',
     'Địa chỉ trụ sở',
     'Cơ quan thuế (Thuế cơ sở)',
@@ -239,6 +286,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
     row.validationMessage,
     row.result?.tenChinhThuc || '',
     row.result?.nguoiDaiDien || '',
+    ...(includeEmail ? [resolveExportEmail(row, options)] : []),
+    ...(includePhone ? [resolveExportPhone(row, options)] : []),
     formatRegistrationDate(row.result?.ngayDangKy),
     row.result?.diaChi || '',
     row.result?.found
@@ -252,8 +301,29 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
   ]);
 
   const wsSummary = XLSX.utils.aoa_to_sheet([summaryHeader, ...summaryRows]);
-  enforceTextColumns(wsSummary, [1]); // MST chuẩn
-  setColumnWidths(wsSummary, [6, 18, 28, 26, 42, 24, 15, 50, 28, 16, 38, 24, 16, 18]);
+  const summaryTextCols = [1]; // MST chuẩn
+  if (includePhone) {
+    summaryTextCols.push(6 + (includeEmail ? 1 : 0)); // Số điện thoại
+  }
+  enforceTextColumns(wsSummary, summaryTextCols);
+  setColumnWidths(wsSummary, [
+    6,
+    18,
+    28,
+    26,
+    42,
+    24,
+    ...(includeEmail ? [28] : []),
+    ...(includePhone ? [18] : []),
+    15,
+    50,
+    28,
+    16,
+    38,
+    24,
+    16,
+    18,
+  ]);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'KetQua_TongHop');
 
   // --- Sheet 2: CanhBao_RuiRo ---
@@ -320,6 +390,8 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
     'Tên đối tượng',
     'Mã số thuế',
     'Địa chỉ',
+    ...(includeEmail ? ['Email'] : []),
+    ...(includePhone ? ['Điện thoại'] : []),
     'Loại',
     'Tình trạng thuế',
   ];
@@ -342,14 +414,29 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       officialName,
       row.mstChuan,
       row.result?.diaChi || '',
+      ...(includeEmail ? [resolveExportEmail(row, options)] : []),
+      ...(includePhone ? [resolveExportPhone(row, options)] : []),
       misaCfg.label,
       getRowRiskSummary(row),
     ]);
   }
 
   const wsDm = XLSX.utils.aoa_to_sheet([dmHeader, ...dmRows]);
-  enforceTextColumns(wsDm, [0, 2]); // Mã đối tượng, Mã số thuế
-  setColumnWidths(wsDm, [22, 46, 18, 52, 24, 28]);
+  const dmTextCols = [0, 2]; // Mã đối tượng, Mã số thuế
+  if (includePhone) {
+    dmTextCols.push(4 + (includeEmail ? 1 : 0)); // Điện thoại
+  }
+  enforceTextColumns(wsDm, dmTextCols);
+  setColumnWidths(wsDm, [
+    22,
+    46,
+    18,
+    52,
+    ...(includeEmail ? [28] : []),
+    ...(includePhone ? [18] : []),
+    24,
+    28,
+  ]);
   XLSX.utils.book_append_sheet(wb, wsDm, 'DM_DoiTuong_GoiY');
 
   XLSX.writeFile(wb, `${cleanBase}_BaoCaoKeToan_3Sheet_${stamp}.xlsx`);

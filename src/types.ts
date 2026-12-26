@@ -30,12 +30,66 @@ export interface TaxLookupResult {
   coQuanThue: string;
   ngayDangKy?: string;
   loaiHinh?: string;
+  email?: string;
+  soDienThoai?: string;
   ngayThayDoiThongTin: string;
   tinhTrangGoc: string;
   mucDoRuiRo: RiskLevel;
   captchaAttempts: number;
   fetchedAt: string;
   warning: string;
+}
+
+export interface MemberPermissionRecord {
+  email: string;
+  displayName: string;
+  active: boolean;
+  canViewEmail: boolean;
+  canViewPhone: boolean;
+  canExportExcel: boolean;
+  canEditContact: boolean;
+  grantedBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface EffectivePermissions {
+  isSignedIn: boolean;
+  isPrimaryAdmin: boolean;
+  isActiveMember: boolean;
+  canViewEmail: boolean;
+  canViewPhone: boolean;
+  canExportExcel: boolean;
+  canEditContact: boolean;
+  loading: boolean;
+}
+
+export interface CompanyEmailRecord {
+  mst: string;
+  email: string;
+  note: string;
+  source: 'manual' | 'lookup';
+  updatedByEmail: string;
+  updatedAtMs: number;
+}
+
+export interface CompanyPhoneRecord {
+  mst: string;
+  phone: string;
+  note: string;
+  source: 'manual' | 'lookup';
+  updatedByEmail: string;
+  updatedAtMs: number;
+}
+
+export interface ResolvedCompanyContact {
+  email: string;
+  emailSource: 'internal' | 'lookup' | null;
+  phone: string;
+  phoneSource: 'internal' | 'lookup' | null;
+  note: string;
+  updatedByEmail?: string;
+  updatedAtMs?: number;
 }
 
 export interface BatchRow {

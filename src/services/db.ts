@@ -86,16 +86,25 @@ export async function getSmartCachedResult(
   return record.data;
 }
 
+function stripSensitiveContacts(result: TaxLookupResult): TaxLookupResult {
+  if (!result.email && !result.soDienThoai) return result;
+  const copy = { ...result };
+  delete copy.email;
+  delete copy.soDienThoai;
+  return copy;
+}
+
 /**
- * Lưu kết quả tra cứu thành công vào IndexedDB Cache.
+ * Lưu kết quả tra cứu thành công vào IndexedDB Cache (không lưu thô Email/SĐT nhạy cảm).
  */
 export async function saveCachedResult(mstKey: string, result: TaxLookupResult): Promise<void> {
   if (!result.ok) return;
+  const sanitized = stripSensitiveContacts(result);
   await db.mstCache.put({
     mst: mstKey,
-    source: result.source,
-    fetchedAt: result.fetchedAt || new Date().toISOString(),
-    data: result,
+    source: sanitized.source,
+    fetchedAt: sanitized.fetchedAt || new Date().toISOString(),
+    data: sanitized,
   });
 }
 
@@ -114,18 +123,22 @@ export async function saveLookupSession(
   const suspendedCount = rows.filter((r) => r.result?.mucDoRuiRo === 'TAM_NGUNG').length;
   const mismatchCount = rows.filter((r) => r.isNameMismatch).length;
 
+  const sanitizedRows = rows.map((row) =>
+    row.result ? { ...row, result: stripSensitiveContacts(row.result) } : row,
+  );
+
   const id = await db.lookupSessions.add({
     createdAt: new Date().toISOString(),
     title,
     sourceName,
     provider,
-    totalRows: rows.length,
+    totalRows: sanitizedRows.length,
     uniqueMsts: uniqueSet.size,
     activeCount,
     highRiskCount,
     suspendedCount,
     mismatchCount,
-    rows,
+    rows: sanitizedRows,
   });
 
   // Giữ lại 30 phiên gần nhất để trình duyệt luôn gọn nhẹ

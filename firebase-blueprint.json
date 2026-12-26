@@ -549,6 +549,188 @@
         "resultWarning",
         "createdAt"
       ]
+    },
+    "MemberPermission": {
+      "title": "MemberPermission",
+      "description": "Fine-grained RBAC permissions granted by primary admin thongbao.khaithue@gmail.com to sub-accounts keyed by normalized lowercase Gmail.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Normalized lowercase Gmail address matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional staff name or department label set by primary admin."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether this sub-account's permissions are currently active."
+        },
+        "canViewEmail": {
+          "type": "boolean",
+          "description": "Permission to view unmasked company emails."
+        },
+        "canViewPhone": {
+          "type": "boolean",
+          "description": "Permission to view unmasked company phone numbers."
+        },
+        "canExportExcel": {
+          "type": "boolean",
+          "description": "Permission to export Excel reports."
+        },
+        "canEditContact": {
+          "type": "boolean",
+          "description": "Permission to enter and update internal company contact records."
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "description": "Email of the primary admin who granted or updated this permission."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when permission record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when permission record was last updated."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "active",
+        "canViewEmail",
+        "canViewPhone",
+        "canExportExcel",
+        "canEditContact",
+        "grantedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyEmail": {
+      "title": "CompanyEmail",
+      "description": "Protected internal company email record isolated in its own collection for server-side per-field RBAC.",
+      "type": "object",
+      "properties": {
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[0-9\\-]+$",
+          "description": "Normalized Vietnamese Tax ID matching the document ID."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Company contact email address."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional internal contact note (e.g. chief accountant, invoice desk)."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "lookup"],
+          "maxLength": 16,
+          "description": "Origin of the stored email."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "description": "Email of the authorized user who last updated this record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "mst",
+        "email",
+        "note",
+        "source",
+        "updatedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CompanyPhone": {
+      "title": "CompanyPhone",
+      "description": "Protected internal company phone record isolated in its own collection for server-side per-field RBAC.",
+      "type": "object",
+      "properties": {
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[0-9\\-]+$",
+          "description": "Normalized Vietnamese Tax ID matching the document ID."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Company contact phone number."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional internal contact note."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["manual", "lookup"],
+          "maxLength": 16,
+          "description": "Origin of the stored phone number."
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "description": "Email of the authorized user who last updated this record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "mst",
+        "phone",
+        "note",
+        "source",
+        "updatedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -571,6 +753,18 @@
     "/users/{userId}/sessions/{sessionId}/rows/{rowId}": {
       "schema": { "$ref": "#/entities/LookupSessionRow" },
       "description": "Individual batch lookup rows belonging to a saved session."
+    },
+    "/memberPermissions/{emailKey}": {
+      "schema": { "$ref": "#/entities/MemberPermission" },
+      "description": "Sub-account permission matrix managed exclusively by primary admin thongbao.khaithue@gmail.com."
+    },
+    "/companyEmails/{mstId}": {
+      "schema": { "$ref": "#/entities/CompanyEmail" },
+      "description": "Protected company email directory restricted to primary admin and authorized members with canViewEmail."
+    },
+    "/companyPhones/{mstId}": {
+      "schema": { "$ref": "#/entities/CompanyPhone" },
+      "description": "Protected company phone directory restricted to primary admin and authorized members with canViewPhone."
     }
   }
 }

@@ -405,6 +405,10 @@ async function fetchEsgooDirectFromBrowser(
             daidien?: string;
             hoatdong?: string;
             tinhtrang?: string;
+            dt?: string;
+            dienthoai?: string;
+            phone?: string;
+            email?: string;
           }
         | unknown[];
     };
@@ -417,6 +421,8 @@ async function fetchEsgooDirectFromBrowser(
       const tinhTrangGoc = cleanField(d.tinhtrang);
       const ngayThayDoi = formatTaxDate(d.hoatdong);
       const mucDoRuiRo = classifyTaxStatus(tinhTrangGoc);
+      const soDienThoai = cleanField(d.dt || d.dienthoai || d.phone);
+      const email = cleanField(d.email);
 
       if (tenChinhThuc || diaChi) {
         const resolvedMst = cleanField(d.mst) || mst;
@@ -433,6 +439,8 @@ async function fetchEsgooDirectFromBrowser(
           coQuanThue: resolveTaxAuthority(resolvedMst, diaChi),
           ngayDangKy: formatRegistrationDate(d.hoatdong),
           loaiHinh: resolveBusinessType(tenChinhThuc, 'dn', resolvedMst),
+          email: email || undefined,
+          soDienThoai: soDienThoai || undefined,
           ngayThayDoiThongTin: ngayThayDoi,
           tinhTrangGoc,
           mucDoRuiRo,
@@ -515,6 +523,8 @@ async function fetchDirectMultiSourceCascade(params: {
                   vq.mst || mst,
                   vq.loaiHinh || es.loaiHinh,
                 ),
+                email: vq.email || es.email,
+                soDienThoai: vq.soDienThoai || es.soDienThoai,
                 tinhTrangGoc: mergedStatus,
                 mucDoRuiRo: classifyTaxStatus(mergedStatus),
                 ngayThayDoiThongTin: vq.ngayThayDoiThongTin || es.ngayThayDoiThongTin,
@@ -769,8 +779,14 @@ async function enrichRepresentativeIfNeeded(
   let diaChi = result.diaChi;
   let ngayDangKy = formatRegistrationDate(result.ngayDangKy);
   let explicitLoaiHinh = cleanField(result.loaiHinh);
+  let email = cleanField(result.email);
+  let soDienThoai = cleanField(result.soDienThoai);
 
-  if ((!nguoiDaiDien || !ngayDangKy || !explicitLoaiHinh) && entityType === 'dn' && baseUrl) {
+  if (
+    (!nguoiDaiDien || !ngayDangKy || !explicitLoaiHinh || !soDienThoai || !email) &&
+    entityType === 'dn' &&
+    baseUrl
+  ) {
     try {
       const enrichRes = await fetchJsonWithTimeout<{
         ok?: boolean;
@@ -778,6 +794,8 @@ async function enrichRepresentativeIfNeeded(
         diaChi?: string;
         ngayDangKy?: string;
         loaiHinh?: string;
+        email?: string;
+        soDienThoai?: string;
       }>(
         `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(result.mst || mst)}`,
         {
@@ -792,6 +810,8 @@ async function enrichRepresentativeIfNeeded(
         diaChi = diaChi || cleanField(enrichRes.data.diaChi);
         ngayDangKy = ngayDangKy || formatRegistrationDate(enrichRes.data.ngayDangKy);
         explicitLoaiHinh = explicitLoaiHinh || cleanField(enrichRes.data.loaiHinh);
+        email = email || cleanField(enrichRes.data.email);
+        soDienThoai = soDienThoai || cleanField(enrichRes.data.soDienThoai);
       }
     } catch {
       // Không chặn luồng chính nếu Worker chưa cập nhật route /api/enrich-company
@@ -809,6 +829,8 @@ async function enrichRepresentativeIfNeeded(
     coQuanThue,
     ngayDangKy,
     loaiHinh,
+    email: email || undefined,
+    soDienThoai: soDienThoai || undefined,
   };
 }
 

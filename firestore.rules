@@ -32,6 +32,35 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidMstId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 20 && id.matches('^[0-9\\-]+$');
+    }
+
+    function isValidEmailKey(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 128
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function callerEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isPrimaryAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && callerEmail() == 'thongbao.khaithue@gmail.com';
+    }
+
+    function hasMemberPerm(flag) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/memberPermissions/$(callerEmail()))
+        && get(/databases/$(database)/documents/memberPermissions/$(callerEmail())).data.active == true
+        && get(/databases/$(database)/documents/memberPermissions/$(callerEmail())).data[flag] == true;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -230,6 +259,66 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidMemberPermission(data, emailKey) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'active', 'canViewEmail', 'canViewPhone',
+          'canExportExcel', 'canEditContact', 'grantedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'displayName', 'active', 'canViewEmail', 'canViewPhone',
+          'canExportExcel', 'canEditContact', 'grantedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmailKey(data.email)
+        && data.email == emailKey
+        && data.email != 'thongbao.khaithue@gmail.com'
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.active is bool
+        && data.canViewEmail is bool
+        && data.canViewPhone is bool
+        && data.canExportExcel is bool
+        && data.canEditContact is bool
+        && data.grantedBy is string && data.grantedBy.size() >= 5 && data.grantedBy.size() <= 128
+        && data.grantedBy == callerEmail()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyEmail(data, mstId) {
+      return data.keys().hasAll([
+          'mst', 'email', 'note', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'mst', 'email', 'note', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidMstId(data.mst)
+        && data.mst == mstId
+        && data.email is string && data.email.size() <= 160
+        && (data.email == '' || data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'))
+        && data.note is string && data.note.size() <= 300
+        && data.source is string && data.source in ['manual', 'lookup']
+        && data.updatedByEmail is string && data.updatedByEmail == callerEmail()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyPhone(data, mstId) {
+      return data.keys().hasAll([
+          'mst', 'phone', 'note', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'mst', 'phone', 'note', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidMstId(data.mst)
+        && data.mst == mstId
+        && data.phone is string && data.phone.size() <= 40
+        && (data.phone == '' || data.phone.matches('^[0-9+().,\\-\\s]{6,40}$'))
+        && data.note is string && data.note.size() <= 300
+        && data.source is string && data.source in ['manual', 'lookup']
+        && data.updatedByEmail is string && data.updatedByEmail == callerEmail()
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     /* ========================================================================
      * COLLECTION 1: /users/{userId}
      * ====================================================================== */
@@ -395,6 +484,96 @@ service cloud.firestore {
             && isValidId(rowId);
         }
       }
+    }
+
+    /* ========================================================================
+     * COLLECTION 6: /memberPermissions/{emailKey}
+     * Sub-account RBAC managed strictly by primary admin thongbao.khaithue@gmail.com
+     * ====================================================================== */
+
+    match /memberPermissions/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && (
+        isPrimaryAdmin() ||
+        (isVerifiedUser() && request.auth.token.email is string && emailKey == callerEmail())
+      );
+      allow list: if isPrimaryAdmin();
+
+      allow create: if isPrimaryAdmin()
+        && isValidEmailKey(emailKey)
+        && isValidMemberPermission(incoming(), emailKey)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isPrimaryAdmin()
+        && isValidEmailKey(emailKey)
+        && isValidMemberPermission(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'active', 'canViewEmail', 'canViewPhone',
+          'canExportExcel', 'canEditContact', 'grantedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isPrimaryAdmin() && isValidEmailKey(emailKey);
+    }
+
+    /* ========================================================================
+     * COLLECTION 7: /companyEmails/{mstId}
+     * Split-collection protected company emails (Zero-Trust server-side RBAC)
+     * ====================================================================== */
+
+    match /companyEmails/{mstId} {
+      allow get: if isValidMstId(mstId) && (isPrimaryAdmin() || hasMemberPerm('canViewEmail'));
+      allow list: if false;
+
+      allow create: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewEmail')))
+        && isValidCompanyEmail(incoming(), mstId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewEmail')))
+        && isValidCompanyEmail(incoming(), mstId)
+        && incoming().mst == existing().mst
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'note', 'source', 'updatedByEmail', 'updatedAt'
+        ]);
+
+      allow delete: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewEmail')));
+    }
+
+    /* ========================================================================
+     * COLLECTION 8: /companyPhones/{mstId}
+     * Split-collection protected company phone numbers (Zero-Trust server-side RBAC)
+     * ====================================================================== */
+
+    match /companyPhones/{mstId} {
+      allow get: if isValidMstId(mstId) && (isPrimaryAdmin() || hasMemberPerm('canViewPhone'));
+      allow list: if false;
+
+      allow create: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewPhone')))
+        && isValidCompanyPhone(incoming(), mstId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewPhone')))
+        && isValidCompanyPhone(incoming(), mstId)
+        && incoming().mst == existing().mst
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phone', 'note', 'source', 'updatedByEmail', 'updatedAt'
+        ]);
+
+      allow delete: if isValidMstId(mstId)
+        && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewPhone')));
     }
   }
 }

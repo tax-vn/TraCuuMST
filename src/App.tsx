@@ -15,10 +15,14 @@ import {
   LogIn,
   LogOut,
   Loader2,
+  ShieldCheck,
+  Lock,
 } from 'lucide-react';
 import type {
   AppSettings,
   BatchRow,
+  CompanyEmailRecord,
+  CompanyPhoneRecord,
   KpiFilterKey,
   LookupProgress,
   ParsedExcelWorkbook,
@@ -53,6 +57,12 @@ import {
   saveCloudLookupSession,
   saveCloudSettings,
 } from './services/cloudSyncService';
+import {
+  fetchCompanyEmailsByMsts,
+  fetchCompanyPhonesByMsts,
+  saveCompanyContact,
+} from './services/contactDirectoryService';
+import { PRIMARY_ADMIN_EMAIL } from './utils/contactMasker';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
 import { KpiBar } from './components/KpiBar';
@@ -61,6 +71,7 @@ import { DetailDrawer } from './components/DetailDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { HistoryCacheModal } from './components/HistoryCacheModal';
 import { ExportModal } from './components/ExportModal';
+import { PermissionsModal } from './components/PermissionsModal';
 
 const INITIAL_PROGRESS: LookupProgress = {
   running: false,
@@ -180,6 +191,14 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [permissionsOpen, setPermissionsOpen] = useState(false);
+
+  // Kho Email & Số điện thoại nội bộ (tách đôi bảo mật theo quyền tài khoản)
+  const [internalEmails, setInternalEmails] = useState<Record<string, CompanyEmailRecord>>({});
+  const [internalPhones, setInternalPhones] = useState<Record<string, CompanyPhoneRecord>>({});
+  const [contactsLoading, setContactsLoading] = useState(false);
+  const queriedEmailMstsRef = useRef<Set<string>>(new Set());
+  const queriedPhoneMstsRef = useRef<Set<string>>(new Set());
 
   // Lọc bảng & thông báo
   const [activeFilter, setActiveFilter] = useState<KpiFilterKey>('ALL');
@@ -199,12 +218,13 @@ export default function App() {
   const sourceLabelRef = useRef<string>(sourceLabel);
   sourceLabelRef.current = sourceLabel;
 
-  // Xác thực Google & đồng bộ đám mây Firebase
+  // Xác thực Google, phân quyền RBAC & đồng bộ đám mây Firebase
   const {
     user,
     authReady,
     signingIn,
     authError,
+    permissions,
     signInWithGoogle,
     signOutGoogle,
     clearAuthError,
@@ -226,6 +246,7 @@ export default function App() {
     if (!authReady) return;
     if (!user) {
       syncedCloudUidRef.current = null;
+      setPermissionsOpen(false);
       return;
     }
     if (syncedCloudUidRef.current === user.uid) return;
@@ -249,6 +270,147 @@ export default function App() {
       cancelled = true;
     };
   }, [authReady, user]);
+
+  // Xóa sạch bộ nhớ đệm liên hệ trong RAM ngay khi đăng xuất hoặc bị thu hồi quyền xem
+  useEffect(() => {
+    if (!permissions.canViewEmail) {
+      setInternalEmails({});
+      queriedEmailMstsRef.current.clear();
+    }
+  }, [permissions.canViewEmail]);
+
+  useEffect(() => {
+    if (!permissions.canViewPhone) {
+      setInternalPhones({});
+      queriedPhoneMstsRef.current.clear();
+    }
+  }, [permissions.canViewPhone]);
+
+  // Tải lô Email & SĐT nội bộ từ Firestore theo danh sách MST đang hiển thị (chỉ gọi khi được cấp quyền)
+  const uniqueRowMstKeyString = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of rows) {
+      if (r.mstChuan) set.add(r.mstChuan);
+      if (r.result?.mst) set.add(r.result.mst);
+    }
+    return Array.from(set).sort().join(',');
+  }, [rows]);
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    if (!permissions.canViewEmail && !permissions.canViewPhone) return;
+    if (!uniqueRowMstKeyString) return;
+
+    const allMsts = uniqueRowMstKeyString.split(',').filter(Boolean);
+    const missingEmails = permissions.canViewEmail
+      ? allMsts.filter((m) => !queriedEmailMstsRef.current.has(m))
+      : [];
+    const missingPhones = permissions.canViewPhone
+      ? allMsts.filter((m) => !queriedPhoneMstsRef.current.has(m))
+      : [];
+
+    if (missingEmails.length === 0 && missingPhones.length === 0) return;
+
+    let cancelled = false;
+    setContactsLoading(true);
+
+    const tasks: Array<Promise<void>> = [];
+
+    if (missingEmails.length > 0) {
+      missingEmails.forEach((m) => queriedEmailMstsRef.current.add(m));
+      tasks.push(
+        fetchCompanyEmailsByMsts(missingEmails).then((fetched) => {
+          if (!cancelled && Object.keys(fetched).length > 0) {
+            setInternalEmails((prev) => ({ ...prev, ...fetched }));
+          }
+        }),
+      );
+    }
+
+    if (missingPhones.length > 0) {
+      missingPhones.forEach((m) => queriedPhoneMstsRef.current.add(m));
+      tasks.push(
+        fetchCompanyPhonesByMsts(missingPhones).then((fetched) => {
+          if (!cancelled && Object.keys(fetched).length > 0) {
+            setInternalPhones((prev) => ({ ...prev, ...fetched }));
+          }
+        }),
+      );
+    }
+
+    void Promise.all(tasks).finally(() => {
+      if (!cancelled) setContactsLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authReady,
+    user,
+    permissions.canViewEmail,
+    permissions.canViewPhone,
+    uniqueRowMstKeyString,
+  ]);
+
+  const handleTriggerSignIn = useCallback(() => {
+    void signInWithGoogle().then((signed) => {
+      if (signed) {
+        showToast(
+          'ok',
+          `Đã đăng nhập ${signed.displayName || signed.email}. Hệ thống đang áp dụng phân quyền và đồng bộ dữ liệu.`,
+        );
+      }
+    });
+  }, [showToast, signInWithGoogle]);
+
+  const handleLockedContactClick = useCallback(
+    (fieldLabel: 'Email' | 'Số điện thoại') => {
+      if (!user) {
+        showToast(
+          'info',
+          `Thông tin ${fieldLabel} được ẩn bảo vệ. Đang mở đăng nhập Google dành cho thành viên...`,
+        );
+        handleTriggerSignIn();
+        return;
+      }
+      showToast(
+        'info',
+        `Tài khoản ${user.email || ''} chưa được ${PRIMARY_ADMIN_EMAIL} cấp quyền xem ${fieldLabel}.`,
+      );
+    },
+    [handleTriggerSignIn, showToast, user],
+  );
+
+  const handleSaveCompanyContact = useCallback(
+    async (params: {
+      mst: string;
+      email?: string;
+      phone?: string;
+      note: string;
+      saveEmail: boolean;
+      savePhone: boolean;
+    }) => {
+      if (!user?.email) {
+        throw new Error('Bạn cần đăng nhập Google để lưu thông tin liên hệ nội bộ.');
+      }
+      const saved = await saveCompanyContact({
+        ...params,
+        source: 'manual',
+        updatedByEmail: user.email,
+      });
+      if (saved.emailRecord) {
+        queriedEmailMstsRef.current.add(params.mst);
+        setInternalEmails((prev) => ({ ...prev, [params.mst]: saved.emailRecord! }));
+      }
+      if (saved.phoneRecord) {
+        queriedPhoneMstsRef.current.add(params.mst);
+        setInternalPhones((prev) => ({ ...prev, [params.mst]: saved.phoneRecord! }));
+      }
+      showToast('ok', `Đã lưu thông tin liên hệ nội bộ cho MST ${params.mst}.`);
+    },
+    [showToast, user],
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -721,6 +883,16 @@ export default function App() {
             >
               Cài đặt Worker
             </button>
+            {permissions.isPrimaryAdmin && (
+              <button
+                type="button"
+                onClick={() => setPermissionsOpen(true)}
+                className="text-blue-700 hover:text-blue-900 font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                Phân quyền
+              </button>
+            )}
           </nav>
 
           {/* Vùng 3: Tài khoản đồng bộ Firebase + nút hành động chính */}
@@ -740,9 +912,18 @@ export default function App() {
                       {(user.displayName || user.email || 'U').slice(0, 1).toUpperCase()}
                     </span>
                   )}
-                  <span className="hidden sm:inline text-xs font-medium text-slate-700 max-w-[120px] truncate">
-                    {user.displayName || user.email}
-                  </span>
+                  <div className="hidden sm:flex flex-col leading-tight max-w-[135px]">
+                    <span className="text-xs font-medium text-slate-800 truncate">
+                      {user.displayName || user.email}
+                    </span>
+                    <span className="text-[10px] text-slate-500 truncate">
+                      {permissions.isPrimaryAdmin
+                        ? 'Quản trị chính'
+                        : permissions.isActiveMember
+                          ? 'Thành viên'
+                          : 'Chưa cấp quyền'}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -761,16 +942,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={signingIn}
-                  onClick={() => {
-                    void signInWithGoogle().then((signed) => {
-                      if (signed) {
-                        showToast(
-                          'ok',
-                          `Đã đăng nhập ${signed.displayName || signed.email}. Cài đặt, Cache MST và lịch sử sẽ tự động đồng bộ lên Firebase.`,
-                        );
-                      }
-                    });
-                  }}
+                  onClick={handleTriggerSignIn}
                   className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {signingIn ? (
@@ -787,9 +959,22 @@ export default function App() {
               type="button"
               disabled={rows.length === 0}
               onClick={() => setExportOpen(true)}
-              className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title={
+                permissions.canExportExcel
+                  ? 'Xuất file Excel chuẩn kế toán'
+                  : 'Cần đăng nhập & có quyền Xuất Excel'
+              }
+              className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:bg-slate-300 disabled:text-white disabled:cursor-not-allowed ${
+                permissions.canExportExcel
+                  ? 'text-white bg-blue-700 hover:bg-blue-800'
+                  : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300'
+              }`}
             >
-              <Download className="w-3.5 h-3.5" />
+              {permissions.canExportExcel ? (
+                <Download className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5" />
+              )}
               Xuất Excel
             </button>
           </div>
@@ -797,11 +982,11 @@ export default function App() {
       </header>
 
       {/* Mobile quick nav */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-4 text-xs font-medium text-slate-600">
+      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-4 text-xs font-medium text-slate-600 overflow-x-auto">
         <button
           type="button"
           onClick={() => setHistoryOpen(true)}
-          className="hover:text-slate-900 cursor-pointer"
+          className="hover:text-slate-900 whitespace-nowrap cursor-pointer"
         >
           Lịch sử & Cache
         </button>
@@ -809,10 +994,23 @@ export default function App() {
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="hover:text-slate-900 cursor-pointer"
+          className="hover:text-slate-900 whitespace-nowrap cursor-pointer"
         >
           Cài đặt Worker
         </button>
+        {permissions.isPrimaryAdmin && (
+          <>
+            <span className="text-slate-300">/</span>
+            <button
+              type="button"
+              onClick={() => setPermissionsOpen(true)}
+              className="text-blue-700 font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Phân quyền
+            </button>
+          </>
+        )}
       </div>
 
       {/* Nội dung chính */}
@@ -1044,6 +1242,11 @@ export default function App() {
             onViewDetail={(row) => setSelectedDetailRow(row)}
             onRetrySingleRow={handleRetrySingleRow}
             queueRunning={progress.running}
+            permissions={permissions}
+            internalEmails={internalEmails}
+            internalPhones={internalPhones}
+            contactsLoading={contactsLoading}
+            onLockedContactClick={handleLockedContactClick}
           />
         </section>
       </main>
@@ -1107,6 +1310,21 @@ export default function App() {
         onClose={() => setSelectedDetailRow(null)}
         onRetryRow={handleRetrySingleRow}
         queueRunning={progress.running}
+        permissions={permissions}
+        internalEmail={
+          selectedDetailRow
+            ? internalEmails[(selectedDetailRow.result?.mst || selectedDetailRow.mstChuan || '').trim()] ||
+              (selectedDetailRow.mstChuan ? internalEmails[selectedDetailRow.mstChuan] : undefined)
+            : undefined
+        }
+        internalPhone={
+          selectedDetailRow
+            ? internalPhones[(selectedDetailRow.result?.mst || selectedDetailRow.mstChuan || '').trim()] ||
+              (selectedDetailRow.mstChuan ? internalPhones[selectedDetailRow.mstChuan] : undefined)
+            : undefined
+        }
+        onSaveContact={handleSaveCompanyContact}
+        onRequestSignIn={handleTriggerSignIn}
       />
 
       <SettingsModal
@@ -1127,9 +1345,22 @@ export default function App() {
         rows={rows}
         hasOriginalFileCols={hasOriginalFileCols}
         baseFileName={sourceLabel || 'TraCuuMST_Pro'}
+        permissions={permissions}
+        internalEmails={internalEmails}
+        internalPhones={internalPhones}
         onClose={() => setExportOpen(false)}
         onExported={(msg) => showToast('ok', msg)}
+        onRequestSignIn={handleTriggerSignIn}
       />
+
+      {permissions.isPrimaryAdmin && user?.email && (
+        <PermissionsModal
+          isOpen={permissionsOpen}
+          adminEmail={user.email}
+          onClose={() => setPermissionsOpen(false)}
+          onNotify={showToast}
+        />
+      )}
     </div>
   );
 }

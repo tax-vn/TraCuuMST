@@ -1920,10 +1920,20 @@ async function handleEnrichCompany(url, corsHeaders) {
       /Loại hình hoạt động\s*:\s*([^:]{3,100}?)(?=\s+(?:Mã số thuế|Địa chỉ|Đại diện pháp luật|Ngày cấp|Ngày hoạt động|$))/i,
     );
 
+    const phoneMatch = mainSection.match(
+      /Điện thoại(?:\s+trụ sở)?\s*:\s*([0-9+().,\-\s]{8,24})/i,
+    );
+
+    const emailMatches = mainSection.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+    const filteredEmail =
+      emailMatches.find((e) => !/tratencongty|example\.com/i.test(e)) || '';
+
     const nguoiDaiDien = repMatch ? repMatch[1].replace(/\s+/g, ' ').trim() : '';
     const diaChi = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
     const ngayDangKy = dateMatch ? dateMatch[1].trim() : '';
     const loaiHinh = typeMatch ? typeMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const soDienThoai = phoneMatch ? phoneMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const email = filteredEmail.trim();
 
     return jsonResponse(
       {
@@ -1932,6 +1942,8 @@ async function handleEnrichCompany(url, corsHeaders) {
         diaChi,
         ngayDangKy,
         loaiHinh,
+        soDienThoai,
+        email,
       },
       200,
       corsHeaders,
