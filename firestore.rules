@@ -1,0 +1,394 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net — default deny everything not explicitly authorized below
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    /* ========================================================================
+     * GLOBAL HARDENED PRIMITIVES
+     * ====================================================================== */
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    /* ========================================================================
+     * VALIDATION BLUEPRINTS (SYNCHRONIZED WITH firebase-blueprint.json)
+     * ====================================================================== */
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'workerUrl', 'demoMode', 'provider', 'captchaSolverMode',
+          'cacheDays', 'suggestLeadingZero', 'gdtConcurrency', 'gdtDelayMs',
+          'vietqrConcurrency', 'vietqrDelayMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'workerUrl', 'demoMode', 'provider', 'captchaSolverMode',
+          'cacheDays', 'suggestLeadingZero', 'gdtConcurrency', 'gdtDelayMs',
+          'vietqrConcurrency', 'vietqrDelayMs', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.workerUrl is string && data.workerUrl.size() <= 300
+        && data.demoMode is bool
+        && data.provider is string && data.provider.size() <= 16
+        && data.provider in ['hybrid', 'gdt', 'vietqr']
+        && data.captchaSolverMode is string && data.captchaSolverMode.size() <= 20
+        && data.captchaSolverMode in ['local_only', 'local_first', 'worker_ai']
+        && data.cacheDays is int && data.cacheDays in [0, 1, 7, 30]
+        && data.suggestLeadingZero is bool
+        && data.gdtConcurrency is int && data.gdtConcurrency >= 1 && data.gdtConcurrency <= 2
+        && data.gdtDelayMs is int && data.gdtDelayMs >= 800 && data.gdtDelayMs <= 10000
+        && data.vietqrConcurrency is int && data.vietqrConcurrency >= 1 && data.vietqrConcurrency <= 3
+        && data.vietqrDelayMs is int && data.vietqrDelayMs >= 200 && data.vietqrDelayMs <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMstCacheEntry(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
+          'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue',
+          'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo', 'captchaAttempts',
+          'fetchedAt', 'warning', 'cachedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
+          'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue',
+          'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo', 'captchaAttempts',
+          'fetchedAt', 'warning', 'cachedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 20
+        && data.mst.matches('^[0-9\\-]+$')
+        && data.source is string && data.source.size() <= 16
+        && data.source in ['GDT', 'HYBRID', 'VIETQR', 'DEMO']
+        && data.found is bool
+        && data.tenChinhThuc is string && data.tenChinhThuc.size() <= 300
+        && data.tenQuocTe is string && data.tenQuocTe.size() <= 300
+        && data.tenVietTat is string && data.tenVietTat.size() <= 150
+        && data.diaChi is string && data.diaChi.size() <= 500
+        && data.nguoiDaiDien is string && data.nguoiDaiDien.size() <= 150
+        && data.coQuanThue is string && data.coQuanThue.size() <= 200
+        && data.ngayThayDoiThongTin is string && data.ngayThayDoiThongTin.size() <= 40
+        && data.tinhTrangGoc is string && data.tinhTrangGoc.size() <= 300
+        && data.mucDoRuiRo is string && data.mucDoRuiRo.size() <= 24
+        && data.mucDoRuiRo in ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY']
+        && data.captchaAttempts is int && data.captchaAttempts >= 0 && data.captchaAttempts <= 20
+        && data.fetchedAt is string && data.fetchedAt.size() <= 40
+        && data.warning is string && data.warning.size() <= 500
+        && data.cachedAt is number && data.cachedAt > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLookupSession(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'fileName', 'provider', 'status',
+          'totalRows', 'activeCount', 'highRiskCount', 'suspendedCount',
+          'unverifiedCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'fileName', 'provider', 'status',
+          'totalRows', 'activeCount', 'highRiskCount', 'suspendedCount',
+          'unverifiedCount', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.fileName is string && data.fileName.size() <= 200
+        && data.provider is string && data.provider.size() <= 16
+        && data.provider in ['hybrid', 'gdt', 'vietqr']
+        && data.status is string && data.status.size() <= 16
+        && data.status in ['saved', 'archived']
+        && data.totalRows is int && data.totalRows >= 0 && data.totalRows <= 50000
+        && data.activeCount is int && data.activeCount >= 0 && data.activeCount <= 50000
+        && data.highRiskCount is int && data.highRiskCount >= 0 && data.highRiskCount <= 50000
+        && data.suspendedCount is int && data.suspendedCount >= 0 && data.suspendedCount <= 50000
+        && data.unverifiedCount is int && data.unverifiedCount >= 0 && data.unverifiedCount <= 50000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLookupSessionRow(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'rowIndex', 'mstGoc', 'mstChuan', 'lookupKey',
+          'entityType', 'validationStatus', 'validationMessage', 'tenCongTyGoc',
+          'maDoiTuongGoc', 'isDuplicate', 'lookupState', 'errorMessage', 'fromCache',
+          'nameSimilarity', 'isNameMismatch', 'resultFound', 'resultSource',
+          'resultTenChinhThuc', 'resultTenQuocTe', 'resultTenVietTat', 'resultDiaChi',
+          'resultNguoiDaiDien', 'resultCoQuanThue', 'resultNgayThayDoi',
+          'resultTinhTrangGoc', 'resultMucDoRuiRo', 'resultFetchedAt', 'resultWarning',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sessionId', 'rowIndex', 'mstGoc', 'mstChuan', 'lookupKey',
+          'entityType', 'validationStatus', 'validationMessage', 'tenCongTyGoc',
+          'maDoiTuongGoc', 'isDuplicate', 'lookupState', 'errorMessage', 'fromCache',
+          'nameSimilarity', 'isNameMismatch', 'resultFound', 'resultSource',
+          'resultTenChinhThuc', 'resultTenQuocTe', 'resultTenVietTat', 'resultDiaChi',
+          'resultNguoiDaiDien', 'resultCoQuanThue', 'resultNgayThayDoi',
+          'resultTinhTrangGoc', 'resultMucDoRuiRo', 'resultFetchedAt', 'resultWarning',
+          'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128
+        && data.sessionId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sessionId == sessionId
+        && data.rowIndex is int && data.rowIndex >= 1 && data.rowIndex <= 50000
+        && data.mstGoc is string && data.mstGoc.size() <= 40
+        && data.mstChuan is string && data.mstChuan.size() <= 20
+        && data.lookupKey is string && data.lookupKey.size() <= 20
+        && data.entityType is string && data.entityType.size() <= 8
+        && data.entityType in ['dn', 'cn']
+        && data.validationStatus is string && data.validationStatus.size() <= 24
+        && data.validationStatus in ['HOP_LE', 'CANH_BAO_BU_SO_0', 'SAI_CAU_TRUC', 'CCCD_CA_NHAN']
+        && data.validationMessage is string && data.validationMessage.size() <= 300
+        && data.tenCongTyGoc is string && data.tenCongTyGoc.size() <= 300
+        && data.maDoiTuongGoc is string && data.maDoiTuongGoc.size() <= 100
+        && data.isDuplicate is bool
+        && data.lookupState is string && data.lookupState.size() <= 16
+        && data.lookupState in ['CHO', 'DANG_TRA', 'HOAN_THANH', 'LOI']
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && data.fromCache is bool
+        && data.nameSimilarity is number && data.nameSimilarity >= -1 && data.nameSimilarity <= 100
+        && data.isNameMismatch is bool
+        && data.resultFound is bool
+        && data.resultSource is string && data.resultSource.size() <= 16
+        && data.resultTenChinhThuc is string && data.resultTenChinhThuc.size() <= 300
+        && data.resultTenQuocTe is string && data.resultTenQuocTe.size() <= 300
+        && data.resultTenVietTat is string && data.resultTenVietTat.size() <= 150
+        && data.resultDiaChi is string && data.resultDiaChi.size() <= 500
+        && data.resultNguoiDaiDien is string && data.resultNguoiDaiDien.size() <= 150
+        && data.resultCoQuanThue is string && data.resultCoQuanThue.size() <= 200
+        && data.resultNgayThayDoi is string && data.resultNgayThayDoi.size() <= 40
+        && data.resultTinhTrangGoc is string && data.resultTinhTrangGoc.size() <= 300
+        && data.resultMucDoRuiRo is string && data.resultMucDoRuiRo.size() <= 24
+        && data.resultFetchedAt is string && data.resultFetchedAt.size() <= 40
+        && data.resultWarning is string && data.resultWarning.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    /* ========================================================================
+     * COLLECTION 1: /users/{userId}
+     * ====================================================================== */
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      /* ======================================================================
+       * COLLECTION 2: /users/{userId}/settings/{settingId}
+       * ==================================================================== */
+
+      match /settings/{settingId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(settingId);
+        allow list: if false;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'default'
+          && isValidUserSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(settingId)
+          && settingId == 'default'
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'workerUrl', 'demoMode', 'provider', 'captchaSolverMode',
+            'cacheDays', 'suggestLeadingZero', 'gdtConcurrency', 'gdtDelayMs',
+            'vietqrConcurrency', 'vietqrDelayMs', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(settingId);
+      }
+
+      /* ======================================================================
+       * COLLECTION 3: /users/{userId}/mstCache/{mstId}
+       * ==================================================================== */
+
+      match /mstCache/{mstId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(mstId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(mstId)
+          && isValidMstCacheEntry(incoming(), userId)
+          && incoming().mst == mstId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(mstId)
+          && isValidMstCacheEntry(incoming(), userId)
+          && incoming().mst == mstId
+          && incoming().ownerId == existing().ownerId
+          && incoming().mst == existing().mst
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'source', 'found', 'tenChinhThuc', 'tenQuocTe', 'tenVietTat',
+            'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayThayDoiThongTin',
+            'tinhTrangGoc', 'mucDoRuiRo', 'captchaAttempts', 'fetchedAt',
+            'warning', 'cachedAt', 'updatedAt'
+          ])
+          && userProfileExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(mstId);
+      }
+
+      /* ======================================================================
+       * COLLECTION 4: /users/{userId}/sessions/{sessionId}
+       * ==================================================================== */
+
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidLookupSession(incoming(), userId)
+          && incoming().status == 'saved'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userProfileExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sessionId)
+          && isValidLookupSession(incoming(), userId)
+          && existing().status != 'archived'
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Rename session title
+            (incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])) ||
+            // Action: Archive session (terminal state)
+            (incoming().status == 'archived'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          )
+          && userProfileExists(userId);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(sessionId);
+
+        /* ====================================================================
+         * COLLECTION 5: /users/{userId}/sessions/{sessionId}/rows/{rowId}
+         * ================================================================== */
+
+        match /rows/{rowId} {
+          allow get: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(sessionId)
+            && isValidId(rowId)
+            && get(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId)
+            && isValidId(sessionId)
+            && existing().ownerId == request.auth.uid
+            && existing().sessionId == sessionId;
+
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(sessionId)
+            && isValidId(rowId)
+            && isValidLookupSessionRow(incoming(), userId, sessionId)
+            && incoming().createdAt == request.time
+            && getAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId)).data.ownerId == request.auth.uid;
+
+          allow update: if false;
+
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(sessionId)
+            && isValidId(rowId);
+        }
+      }
+    }
+  }
+}

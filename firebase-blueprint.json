@@ -1,0 +1,552 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal authenticated user profile document anchoring user-owned accounting subcollections.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "User display name from Google profile."
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user TraCuuMST Pro configuration synced across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "workerUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Custom Cloudflare Worker base URL."
+        },
+        "demoMode": {
+          "type": "boolean",
+          "description": "Whether demo mode is enabled."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["hybrid", "gdt", "vietqr"],
+          "maxLength": 16,
+          "description": "Active lookup provider mode."
+        },
+        "captchaSolverMode": {
+          "type": "string",
+          "enum": ["local_only", "local_first", "worker_ai"],
+          "maxLength": 20,
+          "description": "CAPTCHA solver mode."
+        },
+        "cacheDays": {
+          "type": "number",
+          "enum": [0, 1, 7, 30],
+          "description": "Cache expiration window in days."
+        },
+        "suggestLeadingZero": {
+          "type": "boolean",
+          "description": "Suggest leading zero for 9-digit tax IDs."
+        },
+        "gdtConcurrency": {
+          "type": "number",
+          "description": "GDT queue concurrency (1 or 2)."
+        },
+        "gdtDelayMs": {
+          "type": "number",
+          "description": "Delay between GDT requests in milliseconds."
+        },
+        "vietqrConcurrency": {
+          "type": "number",
+          "description": "VietQR queue concurrency (1 to 3)."
+        },
+        "vietqrDelayMs": {
+          "type": "number",
+          "description": "Delay between VietQR requests in milliseconds."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when settings were updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "workerUrl",
+        "demoMode",
+        "provider",
+        "captchaSolverMode",
+        "cacheDays",
+        "suggestLeadingZero",
+        "gdtConcurrency",
+        "gdtDelayMs",
+        "vietqrConcurrency",
+        "vietqrDelayMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MstCacheEntry": {
+      "title": "MstCacheEntry",
+      "description": "Cached Vietnamese Tax ID lookup result scoped to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[0-9\\-]+$",
+          "description": "Normalized Vietnamese Tax ID or 12-digit CCCD."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["GDT", "HYBRID", "VIETQR", "DEMO"],
+          "maxLength": 16,
+          "description": "Data source."
+        },
+        "found": {
+          "type": "boolean",
+          "description": "Whether the taxpayer record was found."
+        },
+        "tenChinhThuc": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Official taxpayer name."
+        },
+        "tenQuocTe": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "International company name."
+        },
+        "tenVietTat": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Short company name."
+        },
+        "diaChi": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Registered business address."
+        },
+        "nguoiDaiDien": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Legal representative name."
+        },
+        "coQuanThue": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Managing tax authority."
+        },
+        "ngayThayDoiThongTin": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Last information change date."
+        },
+        "tinhTrangGoc": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Verbatim GDT operating status."
+        },
+        "mucDoRuiRo": {
+          "type": "string",
+          "enum": ["HOAT_DONG", "TAM_NGUNG", "RUI_RO_CAO", "CHUA_XAC_THUC", "KHONG_TIM_THAY"],
+          "maxLength": 24,
+          "description": "Classified tax risk level."
+        },
+        "captchaAttempts": {
+          "type": "number",
+          "description": "Number of CAPTCHA attempts used."
+        },
+        "fetchedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when lookup completed."
+        },
+        "warning": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional warning note."
+        },
+        "cachedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds when cached."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "mst",
+        "source",
+        "found",
+        "tenChinhThuc",
+        "tenQuocTe",
+        "tenVietTat",
+        "diaChi",
+        "nguoiDaiDien",
+        "coQuanThue",
+        "ngayThayDoiThongTin",
+        "tinhTrangGoc",
+        "mucDoRuiRo",
+        "captchaAttempts",
+        "fetchedAt",
+        "warning",
+        "cachedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LookupSession": {
+      "title": "LookupSession",
+      "description": "Saved batch tax lookup session summary with KPI counters.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Session title."
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Original Excel/CSV source label."
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["hybrid", "gdt", "vietqr"],
+          "maxLength": 16,
+          "description": "Provider used during lookup."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["saved", "archived"],
+          "maxLength": 16,
+          "description": "Session lifecycle status (archived is terminal)."
+        },
+        "totalRows": {
+          "type": "number",
+          "description": "Total row count in session."
+        },
+        "activeCount": {
+          "type": "number",
+          "description": "Count of active taxpayers."
+        },
+        "highRiskCount": {
+          "type": "number",
+          "description": "Count of high-risk taxpayers."
+        },
+        "suspendedCount": {
+          "type": "number",
+          "description": "Count of suspended taxpayers."
+        },
+        "unverifiedCount": {
+          "type": "number",
+          "description": "Count of unverified taxpayers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "fileName",
+        "provider",
+        "status",
+        "totalRows",
+        "activeCount",
+        "highRiskCount",
+        "suspendedCount",
+        "unverifiedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LookupSessionRow": {
+      "title": "LookupSessionRow",
+      "description": "Individual batch row belonging to a saved LookupSession.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent LookupSession document ID."
+        },
+        "rowIndex": {
+          "type": "number",
+          "description": "1-based row index."
+        },
+        "mstGoc": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Original input Tax ID."
+        },
+        "mstChuan": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Normalized Tax ID."
+        },
+        "lookupKey": {
+          "type": "string",
+          "maxLength": 20,
+          "description": "Deduplication key."
+        },
+        "entityType": {
+          "type": "string",
+          "enum": ["dn", "cn"],
+          "maxLength": 8,
+          "description": "Entity type."
+        },
+        "validationStatus": {
+          "type": "string",
+          "enum": ["HOP_LE", "CANH_BAO_BU_SO_0", "SAI_CAU_TRUC", "CCCD_CA_NHAN"],
+          "maxLength": 24,
+          "description": "Validation status."
+        },
+        "validationMessage": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Validation message."
+        },
+        "tenCongTyGoc": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Original invoice company name."
+        },
+        "maDoiTuongGoc": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Original accounting object code or note."
+        },
+        "isDuplicate": {
+          "type": "boolean",
+          "description": "Whether row duplicates an earlier MST."
+        },
+        "lookupState": {
+          "type": "string",
+          "enum": ["CHO", "DANG_TRA", "HOAN_THANH", "LOI"],
+          "maxLength": 16,
+          "description": "Row lookup state."
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 400,
+          "description": "Lookup error message if any."
+        },
+        "fromCache": {
+          "type": "boolean",
+          "description": "Whether result came from cache."
+        },
+        "nameSimilarity": {
+          "type": "number",
+          "description": "Name similarity score (-1 if not evaluated, otherwise 0..100)."
+        },
+        "isNameMismatch": {
+          "type": "boolean",
+          "description": "Whether company name mismatched."
+        },
+        "resultFound": {
+          "type": "boolean",
+          "description": "Whether taxpayer was found."
+        },
+        "resultSource": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Result source."
+        },
+        "resultTenChinhThuc": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Official taxpayer name from lookup."
+        },
+        "resultTenQuocTe": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "International name from lookup."
+        },
+        "resultTenVietTat": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Short name from lookup."
+        },
+        "resultDiaChi": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Registered address from lookup."
+        },
+        "resultNguoiDaiDien": {
+          "type": "string",
+          "maxLength": 150,
+          "description": "Legal representative from lookup."
+        },
+        "resultCoQuanThue": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Tax authority from lookup."
+        },
+        "resultNgayThayDoi": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Last change date from lookup."
+        },
+        "resultTinhTrangGoc": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Verbatim GDT status."
+        },
+        "resultMucDoRuiRo": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Classified risk level."
+        },
+        "resultFetchedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Lookup timestamp."
+        },
+        "resultWarning": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Result warning message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sessionId",
+        "rowIndex",
+        "mstGoc",
+        "mstChuan",
+        "lookupKey",
+        "entityType",
+        "validationStatus",
+        "validationMessage",
+        "tenCongTyGoc",
+        "maDoiTuongGoc",
+        "isDuplicate",
+        "lookupState",
+        "errorMessage",
+        "fromCache",
+        "nameSimilarity",
+        "isNameMismatch",
+        "resultFound",
+        "resultSource",
+        "resultTenChinhThuc",
+        "resultTenQuocTe",
+        "resultTenVietTat",
+        "resultDiaChi",
+        "resultNguoiDaiDien",
+        "resultCoQuanThue",
+        "resultNgayThayDoi",
+        "resultTinhTrangGoc",
+        "resultMucDoRuiRo",
+        "resultFetchedAt",
+        "resultWarning",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile anchor document."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User application settings synced across devices."
+    },
+    "/users/{userId}/mstCache/{mstId}": {
+      "schema": { "$ref": "#/entities/MstCacheEntry" },
+      "description": "User-scoped Vietnamese Tax ID lookup cache."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/LookupSession" },
+      "description": "Saved batch tax lookup sessions with summary metrics."
+    },
+    "/users/{userId}/sessions/{sessionId}/rows/{rowId}": {
+      "schema": { "$ref": "#/entities/LookupSessionRow" },
+      "description": "Individual batch lookup rows belonging to a saved session."
+    }
+  }
+}

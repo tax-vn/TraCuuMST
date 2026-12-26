@@ -12,6 +12,9 @@ import {
   CheckCircle2,
   AlertCircle,
   X,
+  LogIn,
+  LogOut,
+  Loader2,
 } from 'lucide-react';
 import type {
   AppSettings,
@@ -42,6 +45,14 @@ import {
   type LookupSessionRecord,
 } from './services/db';
 import { LookupQueueEngine } from './services/lookupQueue';
+import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
+import {
+  getCloudCachedMst,
+  loadCloudSettings,
+  saveCloudCachedMst,
+  saveCloudLookupSession,
+  saveCloudSettings,
+} from './services/cloudSyncService';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
 import { KpiBar } from './components/KpiBar';
@@ -188,9 +199,56 @@ export default function App() {
   const sourceLabelRef = useRef<string>(sourceLabel);
   sourceLabelRef.current = sourceLabel;
 
+  // Xác thực Google & đồng bộ đám mây Firebase
+  const {
+    user,
+    authReady,
+    signingIn,
+    authError,
+    signInWithGoogle,
+    signOutGoogle,
+    clearAuthError,
+  } = useFirebaseAuth();
+  const syncedCloudUidRef = useRef<string | null>(null);
+
   const showToast = useCallback((type: 'ok' | 'err' | 'info', text: string) => {
     setToast({ type, text });
   }, []);
+
+  useEffect(() => {
+    if (!authError) return;
+    showToast('err', authError);
+    clearAuthError();
+  }, [authError, clearAuthError, showToast]);
+
+  // Tải cài đặt đồng bộ từ Firestore một lần khi người dùng đăng nhập
+  useEffect(() => {
+    if (!authReady) return;
+    if (!user) {
+      syncedCloudUidRef.current = null;
+      return;
+    }
+    if (syncedCloudUidRef.current === user.uid) return;
+    syncedCloudUidRef.current = user.uid;
+
+    let cancelled = false;
+    void loadCloudSettings(user.uid)
+      .then((cloud) => {
+        if (cancelled || !cloud) return;
+        setSettings((prev) => {
+          const merged: AppSettings = { ...prev, ...cloud };
+          saveAppSettings(merged);
+          return merged;
+        });
+      })
+      .catch(() => {
+        // Không làm gián đoạn phiên cục bộ nếu mạng yếu
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user]);
 
   useEffect(() => {
     if (!toast) return;
@@ -203,14 +261,19 @@ export default function App() {
     (next: AppSettings) => {
       setSettings(next);
       saveAppSettings(next);
+      if (user) {
+        void saveCloudSettings(user.uid, next).catch(() => {});
+      }
       showToast(
         'ok',
         next.demoMode
           ? 'Đã lưu cài đặt (Chế độ Demo đang bật).'
-          : 'Đã lưu cấu hình Cloudflare Worker.',
+          : user
+            ? 'Đã lưu cấu hình Worker và đồng bộ lên Firebase.'
+            : 'Đã lưu cấu hình Cloudflare Worker.',
       );
     },
-    [showToast],
+    [showToast, user],
   );
 
   const handleToggleLeadingZero = useCallback(
@@ -218,6 +281,9 @@ export default function App() {
       const next = { ...settings, suggestLeadingZero: value };
       setSettings(next);
       saveAppSettings(next);
+      if (user) {
+        void saveCloudSettings(user.uid, next).catch(() => {});
+      }
 
       // Tính toán lại cấu trúc cho danh sách hiện tại nếu chưa chạy hàng đợi
       if (rowsRef.current.length > 0 && !queueRef.current.isRunning()) {
@@ -236,7 +302,7 @@ export default function App() {
         );
       }
     },
-    [settings, showToast],
+    [settings, showToast, user],
   );
 
   const handleChangeProvider = useCallback(
@@ -244,8 +310,11 @@ export default function App() {
       const next = { ...settings, provider };
       setSettings(next);
       saveAppSettings(next);
+      if (user) {
+        void saveCloudSettings(user.uid, next).catch(() => {});
+      }
     },
-    [settings],
+    [settings, user],
   );
 
   // Ánh xạ kết quả tra cứu cho toàn bộ các dòng có cùng lookupKey
@@ -333,6 +402,7 @@ export default function App() {
         tasks,
         settings,
         bypassCache: options.bypassCache,
+        cloudUserId: user?.uid,
         callbacks: {
           onTaskStart: (lookupKey) => {
             setRows((prev) =>
@@ -361,12 +431,25 @@ export default function App() {
           onComplete: (stoppedByUser) => {
             const latestRows = rowsRef.current;
             if (!stoppedByUser && latestRows.length > 0) {
+              const sessionTitle =
+                sourceLabelRef.current || `Phiên tra cứu (${latestRows.length} dòng)`;
+              const sessionSource = sourceLabelRef.current || 'Nhập thủ công';
               void saveLookupSession(
-                sourceLabelRef.current || `Phiên tra cứu (${latestRows.length} dòng)`,
-                sourceLabelRef.current || 'Nhập thủ công',
+                sessionTitle,
+                sessionSource,
                 settings.provider,
                 latestRows,
               ).catch(() => {});
+
+              if (user) {
+                void saveCloudLookupSession(
+                  user.uid,
+                  sessionTitle,
+                  sessionSource,
+                  settings.provider,
+                  latestRows,
+                ).catch(() => {});
+              }
             }
 
             showToast(
@@ -379,7 +462,7 @@ export default function App() {
         },
       });
     },
-    [applyLookupResultToRows, settings, showToast],
+    [applyLookupResultToRows, settings, showToast, user],
   );
 
   // Xử lý nạp file Excel / CSV
@@ -490,6 +573,20 @@ export default function App() {
         settings.cacheDays,
         settings.demoMode,
       );
+
+      if (!result && user) {
+        result = await getCloudCachedMst(
+          user.uid,
+          v.mstChuan,
+          settings.provider,
+          settings.cacheDays,
+          settings.demoMode,
+        ).catch(() => null);
+        if (result) {
+          await saveCachedResult(v.mstChuan, result).catch(() => {});
+        }
+      }
+
       let fromCache = Boolean(result);
 
       if (!result) {
@@ -501,6 +598,9 @@ export default function App() {
         });
         fromCache = false;
         await saveCachedResult(v.mstChuan, result).catch(() => {});
+        if (user && result.ok && result.source !== 'DEMO') {
+          void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
+        }
       }
 
       const quickRow: BatchRow = {
@@ -623,8 +723,66 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Vùng 3: 1 nút hành động chính */}
+          {/* Vùng 3: Tài khoản đồng bộ Firebase + nút hành động chính */}
           <div className="flex items-center gap-2 shrink-0">
+            {authReady &&
+              (user ? (
+                <div className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 bg-slate-50 border border-slate-200 rounded-md">
+                  {user.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt={user.displayName || 'Tài khoản Google'}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover shrink-0"
+                    />
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-blue-700 text-white text-[10px] font-semibold inline-flex items-center justify-center shrink-0">
+                      {(user.displayName || user.email || 'U').slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="hidden sm:inline text-xs font-medium text-slate-700 max-w-[120px] truncate">
+                    {user.displayName || user.email}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void signOutGoogle().then(() =>
+                        showToast('info', 'Đã đăng xuất khỏi tài khoản Google.'),
+                      );
+                    }}
+                    title="Đăng xuất Google"
+                    aria-label="Đăng xuất Google"
+                    className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={signingIn}
+                  onClick={() => {
+                    void signInWithGoogle().then((signed) => {
+                      if (signed) {
+                        showToast(
+                          'ok',
+                          `Đã đăng nhập ${signed.displayName || signed.email}. Cài đặt, Cache MST và lịch sử sẽ tự động đồng bộ lên Firebase.`,
+                        );
+                      }
+                    });
+                  }}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {signingIn ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <LogIn className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">Đăng nhập Google</span>
+                  <span className="sm:hidden">Đăng nhập</span>
+                </button>
+              ))}
+
             <button
               type="button"
               disabled={rows.length === 0}

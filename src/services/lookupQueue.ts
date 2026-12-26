@@ -5,6 +5,7 @@ import type {
   TaxLookupResult,
 } from '../types';
 import { getSmartCachedResult, saveCachedResult } from './db';
+import { getCloudCachedMst, saveCloudCachedMst } from './cloudSyncService';
 import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
 
 export interface QueueTask {
@@ -82,11 +83,12 @@ export class LookupQueueEngine {
     tasks: Array<{ lookupKey: string; mstChuan: string; entityType: EntityType }>;
     settings: AppSettings;
     bypassCache: boolean;
+    cloudUserId?: string;
     callbacks: QueueCallbacks;
   }): Promise<void> {
     if (this.running) return;
 
-    const { tasks, settings, bypassCache, callbacks } = params;
+    const { tasks, settings, bypassCache, cloudUserId, callbacks } = params;
     if (tasks.length === 0) {
       callbacks.onComplete(false);
       return;
@@ -190,15 +192,29 @@ export class LookupQueueEngine {
         callbacks.onTaskStart(nextTask.lookupKey);
         emitProgress();
 
-        // 1. Kiểm tra IndexedDB Cache trước (trừ khi chọn Tra mới bỏ qua Cache)
+        // 1. Kiểm tra IndexedDB Cache trước, sau đó đến Firestore Cache (nếu đã đăng nhập)
         if (!bypassCache) {
           try {
-            const cached = await getSmartCachedResult(
+            let cached = await getSmartCachedResult(
               nextTask.mstChuan,
               settings.provider,
               settings.cacheDays,
               settings.demoMode,
             );
+
+            if (!cached && cloudUserId) {
+              cached = await getCloudCachedMst(
+                cloudUserId,
+                nextTask.mstChuan,
+                settings.provider,
+                settings.cacheDays,
+                settings.demoMode,
+              );
+              if (cached) {
+                await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
+              }
+            }
+
             if (cached) {
               this.cacheHits += 1;
               this.processedUnique += 1;
@@ -226,11 +242,14 @@ export class LookupQueueEngine {
             signal,
           });
 
-          // Lưu kết quả vào IndexedDB Cache
+          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Firestore nếu đã đăng nhập
           try {
             await saveCachedResult(nextTask.mstChuan, result);
           } catch {
             // Không chặn luồng chính nếu trình duyệt hạn chế IndexedDB
+          }
+          if (cloudUserId && result.ok && result.source !== 'DEMO') {
+            void saveCloudCachedMst(cloudUserId, nextTask.mstChuan, result).catch(() => {});
           }
 
           this.processedUnique += 1;
