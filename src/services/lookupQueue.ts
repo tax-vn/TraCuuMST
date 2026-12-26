@@ -244,14 +244,29 @@ export class LookupQueueEngine {
             err instanceof TaxApiError ? err.retryable : false;
 
           if (isRetryable && nextTask.retryCount < MAX_RETRIES) {
-            const backoffMs =
-              RETRY_BACKOFF_MS[nextTask.retryCount] ??
-              RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1];
+            const isRateLimit = err instanceof TaxApiError && err.httpStatus === 429;
+            const retryAfterMs =
+              isRateLimit && err.retryAfterSec
+                ? Math.min((err.retryAfterSec + 2) * 1000, 65000)
+                : (RETRY_BACKOFF_MS[nextTask.retryCount] ??
+                    RETRY_BACKOFF_MS[RETRY_BACKOFF_MS.length - 1]);
+
+            const resumeAt = Date.now() + retryAfterMs;
+
+            // Nếu gặp giới hạn tốc độ 429 -> giãn lịch cho cả các MST còn lại để tránh bắn tiếp vào hạn mức
+            if (isRateLimit) {
+              for (const queued of this.queue) {
+                if (queued.notBefore < resumeAt) {
+                  queued.notBefore = resumeAt;
+                }
+              }
+            }
+
             // Đẩy xuống cuối hàng đợi kèm thời gian giãn cách
             this.queue.push({
               ...nextTask,
               retryCount: nextTask.retryCount + 1,
-              notBefore: Date.now() + backoffMs,
+              notBefore: resumeAt,
             });
           } else {
             this.errorCount += 1;

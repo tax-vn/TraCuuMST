@@ -9,7 +9,12 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import type { AppSettings, CacheDurationDays, WorkerHealthResponse } from '../types';
+import type {
+  AppSettings,
+  CacheDurationDays,
+  CaptchaSolverMode,
+  WorkerHealthResponse,
+} from '../types';
 import {
   checkWorkerHealth,
   getEnvApiBaseUrl,
@@ -197,14 +202,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {healthResult.ok ? (
                   <div className="text-emerald-800 space-y-0.5 pl-5.5">
                     <div>
-                      GEMINI_API_KEY:{' '}
+                      Giải CAPTCHA cục bộ (Trình duyệt):{' '}
                       <strong>
-                        {healthResult.hasGeminiKey ? 'Đã cấu hình (Sẵn sàng giải CAPTCHA GDT)' : 'Chưa cấu hình'}
+                        {healthResult.supportsLocalSession
+                          ? 'Sẵn sàng (SVG Vector + Tesseract OCR — không tốn hạn mức AI)'
+                          : 'Chưa cập nhật Worker bản mới'}
+                      </strong>
+                    </div>
+                    <div>
+                      GEMINI_API_KEY (Dự phòng trên Worker):{' '}
+                      <strong>
+                        {healthResult.hasGeminiKey ? 'Đã cấu hình' : 'Chưa cấu hình (không bắt buộc)'}
                       </strong>
                     </div>
                     <div>
                       CAPTCHA_SOLVER_URL (Server cục bộ):{' '}
-                      <strong>{healthResult.hasCustomSolver ? 'Đã bật (Ưu tiên 1)' : 'Không dùng'}</strong>
+                      <strong>{healthResult.hasCustomSolver ? 'Đã bật' : 'Không dùng'}</strong>
                     </div>
                   </div>
                 ) : (
@@ -212,6 +225,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
             )}
+          </div>
+
+          {/* Cơ chế giải mã CAPTCHA GDT */}
+          <div className="pt-3 border-t border-slate-100 space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-800">
+              Cơ chế giải mã CAPTCHA Tổng cục Thuế
+            </label>
+            <select
+              value={draft.captchaSolverMode || 'local_only'}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  captchaSolverMode: e.target.value as CaptchaSolverMode,
+                })
+              }
+              className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+            >
+              <option value="local_only">
+                100% cục bộ trên trình duyệt (SVG Vector + Tesseract.js — không gọi AI, không giới hạn RPM)
+              </option>
+              <option value="local_first">
+                Ưu tiên giải cục bộ, dự phòng Worker AI khi gặp ảnh khó
+              </option>
+              <option value="worker_ai">
+                Giải trực tiếp trên Cloudflare Worker (Gemini Vision / Custom Solver)
+              </option>
+            </select>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Chế độ cục bộ dùng thuật toán bóc vector SVG 24×32 + OCR Tesseract.js chạy ngay trong trình duyệt của bạn, hoàn toàn miễn phí và không cần GEMINI_API_KEY.
+            </p>
           </div>
 
           {/* Thời hạn Cache IndexedDB */}
@@ -326,7 +369,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Dán toàn bộ nội dung tệp <span className="font-mono text-slate-800">cloudflare-worker/worker.js</span> và bấm <strong>Deploy</strong>.
                 </li>
                 <li>
-                  Vào <strong>Settings → Variables and Secrets</strong>, thêm biến <span className="font-mono text-slate-800">GEMINI_API_KEY</span> (lấy miễn phí từ Google AI Studio) và <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền GitHub Pages hoặc <span className="font-mono">*</span>).
+                  Vào <strong>Settings → Variables and Secrets</strong>, thêm biến <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền GitHub Pages hoặc <span className="font-mono">*</span>). Biến <span className="font-mono text-slate-800">GEMINI_API_KEY</span> không bắt buộc nếu dùng chế độ giải CAPTCHA 100% cục bộ.
                 </li>
                 <li>
                   Dán đường dẫn <span className="font-mono text-slate-800">https://...workers.dev</span> vào ô phía trên, bấm <strong>Kiểm tra kết nối Worker</strong> rồi Lưu cài đặt.

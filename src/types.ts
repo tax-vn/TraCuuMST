@@ -71,11 +71,13 @@ export interface ParsedExcelWorkbook {
 }
 
 export type CacheDurationDays = 0 | 1 | 7 | 30; // 0 = Luôn tra mới
+export type CaptchaSolverMode = 'local_only' | 'local_first' | 'worker_ai';
 
 export interface AppSettings {
   workerUrl: string; // Ghi đè từ localStorage (ưu tiên 1)
   demoMode: boolean;
   provider: ProviderMode;
+  captchaSolverMode: CaptchaSolverMode;
   cacheDays: CacheDurationDays;
   suggestLeadingZero: boolean;
   gdtConcurrency: 1 | 2;
@@ -88,6 +90,7 @@ export interface WorkerHealthResponse {
   ok: boolean;
   hasGeminiKey: boolean;
   hasCustomSolver: boolean;
+  supportsLocalSession?: boolean;
   timestamp: string;
   error?: string;
 }

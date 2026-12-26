@@ -30,23 +30,24 @@ export default {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (request.method !== 'GET') {
+    if (request.method !== 'GET' && request.method !== 'POST') {
       return jsonResponse(
-        { ok: false, error: 'Chỉ hỗ trợ phương thức GET và OPTIONS.' },
+        { ok: false, error: 'Chỉ hỗ trợ phương thức GET, POST và OPTIONS.' },
         405,
         corsHeaders,
       );
     }
 
     // Route 1: Kiểm tra kết nối & cấu hình Worker
-    if (pathname === '/api/health') {
+    if (pathname === '/api/health' && request.method === 'GET') {
       return jsonResponse(
         {
           ok: true,
-          hasGeminiKey: Boolean(env?.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim()),
+          hasGeminiKey: collectGeminiApiKeys(env).length > 0,
           hasCustomSolver: Boolean(
             env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
           ),
+          supportsLocalSession: true,
           timestamp: new Date().toISOString(),
         },
         200,
@@ -54,15 +55,26 @@ export default {
       );
     }
 
-    // Route 2: Tra cứu Mã số thuế thống nhất
-    if (pathname === '/api/tax-lookup') {
+    // Route 2: Mở phiên GDT + trả về ảnh CAPTCHA cho trình duyệt tự giải cục bộ (không cần Gemini API)
+    if (pathname === '/api/gdt-session' && request.method === 'GET') {
+      return handleGdtSession(url, corsHeaders);
+    }
+
+    // Route 3: Gửi mã CAPTCHA đã giải cục bộ từ trình duyệt lên GDT và trả về kết quả
+    if (pathname === '/api/gdt-submit' && request.method === 'POST') {
+      return handleGdtSubmit(request, corsHeaders);
+    }
+
+    // Route 4: Tra cứu Mã số thuế thống nhất (giải CAPTCHA phía Worker / VietQR)
+    if (pathname === '/api/tax-lookup' && request.method === 'GET') {
       return handleTaxLookup(url, env, corsHeaders);
     }
 
     return jsonResponse(
       {
         ok: false,
-        error: 'Không tìm thấy endpoint. Hỗ trợ: GET /api/health và GET /api/tax-lookup',
+        error:
+          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit và GET /api/tax-lookup',
       },
       404,
       corsHeaders,
@@ -95,7 +107,7 @@ function buildCorsHeaders(request, env) {
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -190,9 +202,9 @@ async function handleTaxLookup(url, env, corsHeaders) {
     const gdtStatus = gdt.httpStatus || 502;
     delete gdt.httpStatus;
 
-    // Nếu sai CAPTCHA (422), trả về 422 để hàng đợi Client chủ động thử lại
-    if (gdtStatus === 422) {
-      return jsonResponse(gdt, 422, corsHeaders);
+    // Nếu chạm giới hạn tốc độ Gemini (429) hoặc sai CAPTCHA (422) -> trả đúng mã để hàng đợi Client tự giãn cách
+    if (gdtStatus === 429 || gdtStatus === 422) {
+      return jsonResponse(gdt, gdtStatus, corsHeaders);
     }
 
     // Nếu GDT bảo trì hoặc timeout, thử dự phòng bằng VietQR kèm cảnh báo rõ ràng
@@ -239,6 +251,412 @@ async function handleTaxLookup(url, env, corsHeaders) {
 
   delete gdt.httpStatus;
   return jsonResponse(gdt, 200, corsHeaders);
+}
+
+/* ============================================================================
+ * LUỒNG PHIÊN GIẢI CAPTCHA 100% CỤC BỘ TẠI TRÌNH DUYỆT (/api/gdt-session & /api/gdt-submit)
+ * ========================================================================== */
+
+async function fetchGdtCaptchaPayload(captchaUrl, pageUrl, cookieHeader, salt = 1) {
+  const capJoin = captchaUrl.includes('?') ? '&' : '?';
+  const capRes = await fetchWithTimeout(
+    `${captchaUrl}${capJoin}uid=${Date.now()}_${salt}`,
+    {
+      method: 'GET',
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'image/svg+xml,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5',
+        Referer: pageUrl,
+        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      },
+    },
+    10000,
+  );
+
+  if (!capRes.ok) {
+    return {
+      ok: false,
+      error: `Không tải được ảnh CAPTCHA từ GDT (HTTP ${capRes.status}).`,
+      cookieHeader,
+    };
+  }
+
+  let nextCookie = cookieHeader;
+  const newCookies = extractCookieHeader(capRes.headers);
+  if (newCookies) {
+    nextCookie = mergeCookieStrings(nextCookie, newCookies);
+  }
+
+  const contentType = (capRes.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('text/html')) {
+    return {
+      ok: false,
+      error: 'Cổng GDT trả về trang HTML thay vì ảnh CAPTCHA (có thể đang bảo trì hoặc chặn IP).',
+      cookieHeader: nextCookie,
+    };
+  }
+
+  const buf = await capRes.arrayBuffer();
+  if (!buf || buf.byteLength < 60) {
+    return {
+      ok: false,
+      error: 'Ảnh CAPTCHA nhận về bị rỗng.',
+      cookieHeader: nextCookie,
+    };
+  }
+
+  const imageMimeType = detectImageMimeType(buf, contentType);
+  const imageBase64 = arrayBufferToBase64(buf);
+  let rawSvg = '';
+  if (imageMimeType === 'image/svg+xml') {
+    rawSvg = new TextDecoder('utf-8').decode(new Uint8Array(buf));
+  }
+
+  return {
+    ok: true,
+    cookieHeader: nextCookie,
+    imageMimeType,
+    imageDataUrl: `data:${imageMimeType};base64,${imageBase64}`,
+    rawSvg,
+  };
+}
+
+async function handleGdtSession(url, corsHeaders) {
+  const entityParam = (url.searchParams.get('entityType') || 'dn').toLowerCase();
+  const entityType = entityParam === 'cn' ? 'cn' : 'dn';
+  const pageName = entityType === 'cn' ? 'mstcn.jsp' : 'mstdn.jsp';
+  const pageUrl = `${GDT_BASE}/${pageName}`;
+  const captchaBaseUrl = `${GDT_BASE}/captcha.png`;
+
+  try {
+    const initRes = await fetchWithTimeout(
+      pageUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+          'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+        },
+      },
+      10000,
+    );
+
+    if (!initRes.ok) {
+      return jsonResponse(
+        { ok: false, error: `Cổng GDT phản hồi mã HTTP ${initRes.status}.` },
+        initRes.status >= 500 ? 503 : 502,
+        corsHeaders,
+      );
+    }
+
+    const cookieHeader = extractCookieHeader(initRes.headers);
+    const initHtml = await initRes.text();
+    const formMeta = extractGdtFormMeta(initHtml, pageUrl, captchaBaseUrl);
+
+    const cap = await fetchGdtCaptchaPayload(
+      formMeta.captchaUrl,
+      pageUrl,
+      cookieHeader,
+      1,
+    );
+    if (!cap.ok) {
+      return jsonResponse({ ok: false, error: cap.error }, 502, corsHeaders);
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        entityType,
+        pageUrl,
+        cookieHeader: cap.cookieHeader,
+        formMeta,
+        imageMimeType: cap.imageMimeType,
+        imageDataUrl: cap.imageDataUrl,
+        ...(cap.rawSvg ? { rawSvg: cap.rawSvg } : {}),
+      },
+      200,
+      corsHeaders,
+    );
+  } catch (err) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: `Không thể kết nối tới cổng Tổng cục Thuế (${err?.name === 'AbortError' ? 'quá thời gian 10 giây' : 'lỗi mạng'}).`,
+      },
+      504,
+      corsHeaders,
+    );
+  }
+}
+
+async function handleGdtSubmit(request, corsHeaders) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(
+      { ok: false, error: 'Nội dung JSON gửi lên /api/gdt-submit không hợp lệ.' },
+      400,
+      corsHeaders,
+    );
+  }
+
+  const cleanMst = normalizeMstInput(body?.mst || '');
+  if (!cleanMst) {
+    return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const digitsOnly = cleanMst.replace(/\D/g, '');
+  const entityType =
+    digitsOnly.length === 12
+      ? 'cn'
+      : String(body?.entityType || '').toLowerCase() === 'cn'
+        ? 'cn'
+        : 'dn';
+  const providerParam = String(body?.provider || 'hybrid').toLowerCase();
+  const provider = providerParam === 'gdt' ? 'gdt' : 'hybrid';
+  const captchaCode = sanitizeCaptchaCode(body?.captchaCode || '');
+  const cookieHeader = String(body?.cookieHeader || '');
+  const attemptNum = Number(body?.attempt) || 1;
+
+  const pageName = entityType === 'cn' ? 'mstcn.jsp' : 'mstdn.jsp';
+  const pageUrl = `${GDT_BASE}/${pageName}`;
+  const captchaBaseUrl = `${GDT_BASE}/captcha.png`;
+
+  const formMeta = {
+    actionUrl: pageUrl,
+    captchaUrl: String(body?.formMeta?.captchaUrl || captchaBaseUrl),
+    defaults:
+      body?.formMeta?.defaults && typeof body.formMeta.defaults === 'object'
+        ? body.formMeta.defaults
+        : {},
+    inputNames: Array.isArray(body?.formMeta?.inputNames)
+      ? body.formMeta.inputNames
+      : [],
+  };
+
+  if (!captchaCode || captchaCode.length < 4) {
+    const fresh = await fetchGdtCaptchaPayload(
+      formMeta.captchaUrl,
+      pageUrl,
+      cookieHeader,
+      attemptNum + 1,
+    );
+    return jsonResponse(
+      {
+        ok: false,
+        wrongCaptcha: true,
+        warning: `Mã CAPTCHA giải cục bộ "${captchaCode || '(rỗng)'}" chưa đủ ký tự hợp lệ.`,
+        cookieHeader: fresh.cookieHeader || cookieHeader,
+        ...(fresh.ok
+          ? {
+              imageMimeType: fresh.imageMimeType,
+              imageDataUrl: fresh.imageDataUrl,
+              ...(fresh.rawSvg ? { rawSvg: fresh.rawSvg } : {}),
+            }
+          : {}),
+      },
+      200,
+      corsHeaders,
+    );
+  }
+
+  try {
+    const formBody = buildGdtFormBody(formMeta, cleanMst, entityType, captchaCode);
+
+    const postRes = await fetchWithTimeout(
+      pageUrl,
+      {
+        method: 'POST',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          Origin: 'https://tracuunnt.gdt.gov.vn',
+          Referer: pageUrl,
+          ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+        },
+        body: formBody.toString(),
+      },
+      10000,
+    );
+
+    if (!postRes.ok) {
+      return jsonResponse(
+        buildEmptyResult({
+          ok: false,
+          source: 'GDT',
+          mst: cleanMst,
+          mucDoRuiRo: 'CHUA_XAC_THUC',
+          captchaAttempts: attemptNum,
+          warning: `Cổng GDT trả về lỗi HTTP ${postRes.status} khi gửi form.`,
+        }),
+        postRes.status >= 500 ? 503 : 502,
+        corsHeaders,
+      );
+    }
+
+    const html = await postRes.text();
+    const decodedPlain = cleanHtmlText(html);
+    const normPlain = removeVietnameseTones(decodedPlain).toLowerCase();
+
+    // Sai mã CAPTCHA -> lấy ngay ảnh CAPTCHA mới trên cùng JSESSIONID trả về cho trình duyệt
+    if (
+      normPlain.includes('nhap dung ma xac nhan') ||
+      normPlain.includes('ma xac nhan khong dung') ||
+      normPlain.includes('sai ma xac nhan')
+    ) {
+      const fresh = await fetchGdtCaptchaPayload(
+        formMeta.captchaUrl,
+        pageUrl,
+        cookieHeader,
+        attemptNum + 1,
+      );
+      return jsonResponse(
+        {
+          ok: false,
+          wrongCaptcha: true,
+          warning: `Sai mã CAPTCHA ở lần thử cục bộ ${attemptNum} (OCR đọc: "${captchaCode}").`,
+          cookieHeader: fresh.cookieHeader || cookieHeader,
+          ...(fresh.ok
+            ? {
+                imageMimeType: fresh.imageMimeType,
+                imageDataUrl: fresh.imageDataUrl,
+                ...(fresh.rawSvg ? { rawSvg: fresh.rawSvg } : {}),
+              }
+            : {}),
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
+    // Không tìm thấy kết quả
+    if (
+      normPlain.includes('khong tim thay ket qua') ||
+      normPlain.includes('khong tim thay nguoi nop thue') ||
+      normPlain.includes('khong co du lieu')
+    ) {
+      return jsonResponse(
+        buildEmptyResult({
+          ok: true,
+          found: false,
+          source: 'GDT',
+          mst: cleanMst,
+          mucDoRuiRo: 'KHONG_TIM_THAY',
+          captchaAttempts: attemptNum,
+          warning: '',
+        }),
+        200,
+        corsHeaders,
+      );
+    }
+
+    const parsed = parseGdtResultTable(html, cleanMst);
+    if (!parsed) {
+      const diag = extractGdtDiagnostic(html, formMeta.inputNames);
+      const fresh = await fetchGdtCaptchaPayload(
+        formMeta.captchaUrl,
+        pageUrl,
+        cookieHeader,
+        attemptNum + 1,
+      );
+      return jsonResponse(
+        {
+          ok: false,
+          wrongCaptcha: true,
+          warning: `Không đọc được bảng kết quả từ phản hồi HTML của GDT (${diag}).`,
+          cookieHeader: fresh.cookieHeader || cookieHeader,
+          ...(fresh.ok
+            ? {
+                imageMimeType: fresh.imageMimeType,
+                imageDataUrl: fresh.imageDataUrl,
+                ...(fresh.rawSvg ? { rawSvg: fresh.rawSvg } : {}),
+              }
+            : {}),
+        },
+        200,
+        corsHeaders,
+      );
+    }
+
+    let diaChi = parsed.diaChi || '';
+    let nguoiDaiDien = '';
+    if (parsed.detailId || parsed.detailHref) {
+      const detail = await fetchGdtDetailSafely(
+        pageUrl,
+        parsed.detailId,
+        parsed.detailHref,
+        parsed.mst || cleanMst,
+        cookieHeader,
+      );
+      diaChi = diaChi || detail.diaChi || '';
+      nguoiDaiDien = detail.nguoiDaiDien || '';
+    }
+
+    const mucDoRuiRo = classifyGdtStatus(parsed.tinhTrangGoc);
+    let result = {
+      ok: true,
+      found: true,
+      source: 'GDT',
+      mst: parsed.mst || cleanMst,
+      tenChinhThuc: parsed.tenChinhThuc,
+      tenQuocTe: '',
+      tenVietTat: '',
+      diaChi,
+      nguoiDaiDien,
+      coQuanThue: parsed.coQuanThue,
+      ngayThayDoiThongTin: parsed.ngayThayDoiThongTin,
+      tinhTrangGoc: parsed.tinhTrangGoc,
+      mucDoRuiRo,
+      captchaAttempts: attemptNum,
+      fetchedAt: new Date().toISOString(),
+      warning: '',
+    };
+
+    // Chế độ HYBRID: bổ sung địa chỉ / tên quốc tế / tên viết tắt từ VietQR nếu thiếu
+    if (
+      provider === 'hybrid' &&
+      entityType === 'dn' &&
+      (!result.diaChi || !result.tenQuocTe || !result.tenVietTat)
+    ) {
+      try {
+        const vq = await lookupVietQR(cleanMst);
+        if (vq.ok && vq.found) {
+          result = {
+            ...result,
+            source: 'HYBRID',
+            tenChinhThuc: result.tenChinhThuc || vq.tenChinhThuc,
+            tenQuocTe: result.tenQuocTe || vq.tenQuocTe,
+            tenVietTat: result.tenVietTat || vq.tenVietTat,
+            diaChi: result.diaChi || vq.diaChi,
+            tinhTrangGoc: result.tinhTrangGoc,
+            mucDoRuiRo: result.mucDoRuiRo,
+            coQuanThue: result.coQuanThue,
+          };
+        }
+      } catch {
+        // Bỏ qua lỗi bổ sung VietQR
+      }
+    }
+
+    return jsonResponse(result, 200, corsHeaders);
+  } catch (err) {
+    return jsonResponse(
+      buildEmptyResult({
+        ok: false,
+        source: 'GDT',
+        mst: cleanMst,
+        mucDoRuiRo: 'CHUA_XAC_THUC',
+        captchaAttempts: attemptNum,
+        warning: `Lỗi gửi yêu cầu tra cứu GDT (${err?.name === 'AbortError' ? 'timeout' : 'network'}).`,
+      }),
+      504,
+      corsHeaders,
+    );
+  }
 }
 
 /* ============================================================================
@@ -358,6 +776,21 @@ async function lookupGdt(mst, entityType, env) {
 
     // Bước 3: Giải CAPTCHA 2 tầng (Custom Solver -> Gemini Vision API)
     const solved = await solveCaptchaTwoTier(imageBase64, imageMimeType, env);
+    if (solved.rateLimited) {
+      return {
+        ...buildEmptyResult({
+          ok: false,
+          source: 'GDT',
+          mst,
+          mucDoRuiRo: 'CHUA_XAC_THUC',
+          captchaAttempts: attempts,
+          warning: solved.error,
+        }),
+        retryAfterSec: solved.retryAfterSec || 45,
+        httpStatus: 429,
+      };
+    }
+
     const captchaCode = solved.code;
     if (!captchaCode || captchaCode.length !== 5) {
       lastWarning = solved.error
@@ -521,76 +954,146 @@ async function solveCaptchaTwoTier(imageBase64, imageMimeType, env) {
     }
   }
 
-  // Ưu tiên 2: Gemini Vision API (mặc định gemini-3.5-flash-lite, có thể đổi qua env.GEMINI_MODEL)
-  const geminiKey = (env?.GEMINI_API_KEY || '').trim();
-  if (!geminiKey) {
-    return { code: '', error: 'Thiếu biến môi trường GEMINI_API_KEY trên Worker.' };
+  // Ưu tiên 2: Gemini Vision API (hỗ trợ 1 hoặc nhiều key cách nhau dấu phẩy, hoặc GEMINI_API_KEY_2 / _3)
+  const geminiKeys = collectGeminiApiKeys(env);
+  if (geminiKeys.length === 0) {
+    return { code: '', error: 'Thiếu biến môi trường GEMINI_API_KEY trên Worker.', rateLimited: false, retryAfterSec: 0 };
   }
 
   const geminiModel = (env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
   const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
 
-  try {
-    const res = await fetchWithTimeout(
-      `${geminiEndpoint}?key=${encodeURIComponent(geminiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                {
-                  text: 'Read the exact 5 alphanumeric characters in this CAPTCHA image. Return ONLY the 5 characters in lowercase with no spaces, punctuation, or explanation.',
-                },
-                {
-                  inlineData: {
-                    mimeType: imageMimeType || 'image/png',
-                    data: imageBase64,
+  let lastRateLimitError = '';
+  let minRetryAfterSec = 0;
+
+  for (let idx = 0; idx < geminiKeys.length; idx++) {
+    const geminiKey = geminiKeys[idx];
+    try {
+      const res = await fetchWithTimeout(
+        `${geminiEndpoint}?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {
+                    text: 'Read the exact 5 alphanumeric characters in this CAPTCHA image. Return ONLY the 5 characters in lowercase with no spaces, punctuation, or explanation.',
                   },
-                },
-              ],
+                  {
+                    inlineData: {
+                      mimeType: imageMimeType || 'image/png',
+                      data: imageBase64,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              maxOutputTokens: 64,
             },
-          ],
-          generationConfig: {
-            maxOutputTokens: 64,
-          },
-        }),
-      },
-      10000,
-    );
+          }),
+        },
+        10000,
+      );
 
-    if (!res.ok) {
-      let apiErr = `Gemini HTTP ${res.status}`;
-      try {
-        const errJson = await res.json();
-        const msg = errJson?.error?.message;
-        if (msg) apiErr = `Gemini HTTP ${res.status}: ${msg}`;
-      } catch {
-        // Bỏ qua lỗi đọc body
+      if (res.status === 429) {
+        let rawMsg = '';
+        try {
+          const errJson = await res.json();
+          rawMsg = String(errJson?.error?.message || '');
+        } catch {
+          // Bỏ qua lỗi đọc body
+        }
+        const retrySec = parseRetryAfterSeconds(rawMsg, res.headers.get('retry-after'));
+        if (minRetryAfterSec === 0 || (retrySec > 0 && retrySec < minRetryAfterSec)) {
+          minRetryAfterSec = retrySec;
+        }
+        lastRateLimitError = `Vượt giới hạn tốc độ Gemini Free Tier (15 lượt/phút). Vui lòng chờ khoảng ${retrySec} giây rồi thử lại.`;
+        // Nếu còn key dự phòng -> tự chuyển sang key kế tiếp ngay
+        if (idx < geminiKeys.length - 1) {
+          continue;
+        }
+        return {
+          code: '',
+          error: lastRateLimitError,
+          rateLimited: true,
+          retryAfterSec: minRetryAfterSec || 45,
+        };
       }
-      return { code: '', error: apiErr };
-    }
 
-    const json = await res.json();
-    const parts = json?.candidates?.[0]?.content?.parts || [];
-    const candidateText = parts
-      .filter((p) => !p?.thought && typeof p?.text === 'string')
-      .map((p) => p.text)
-      .join('');
+      if (!res.ok) {
+        let apiErr = `Gemini HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          const msg = errJson?.error?.message;
+          if (msg) apiErr = `Gemini HTTP ${res.status}: ${msg}`;
+        } catch {
+          // Bỏ qua lỗi đọc body
+        }
+        return { code: '', error: apiErr, rateLimited: false, retryAfterSec: 0 };
+      }
 
-    const cleaned = sanitizeCaptchaCode(candidateText);
-    if (!cleaned) {
-      const reason = json?.candidates?.[0]?.finishReason || 'UNKNOWN';
-      return { code: '', error: `Gemini trả về rỗng (finishReason: ${reason}).` };
+      const json = await res.json();
+      const parts = json?.candidates?.[0]?.content?.parts || [];
+      const candidateText = parts
+        .filter((p) => !p?.thought && typeof p?.text === 'string')
+        .map((p) => p.text)
+        .join('');
+
+      const cleaned = sanitizeCaptchaCode(candidateText);
+      if (!cleaned) {
+        const reason = json?.candidates?.[0]?.finishReason || 'UNKNOWN';
+        return {
+          code: '',
+          error: `Gemini trả về rỗng (finishReason: ${reason}).`,
+          rateLimited: false,
+          retryAfterSec: 0,
+        };
+      }
+      return { code: cleaned, error: '', rateLimited: false, retryAfterSec: 0 };
+    } catch (err) {
+      return {
+        code: '',
+        error: `Không gọi được Gemini API (${err?.name === 'AbortError' ? 'timeout 10s' : 'lỗi mạng'}).`,
+        rateLimited: false,
+        retryAfterSec: 0,
+      };
     }
-    return { code: cleaned, error: '' };
-  } catch (err) {
-    return {
-      code: '',
-      error: `Không gọi được Gemini API (${err?.name === 'AbortError' ? 'timeout 10s' : 'lỗi mạng'}).`,
-    };
   }
+
+  return {
+    code: '',
+    error: lastRateLimitError || 'Không gọi được Gemini API.',
+    rateLimited: Boolean(lastRateLimitError),
+    retryAfterSec: minRetryAfterSec || 45,
+  };
+}
+
+function collectGeminiApiKeys(env) {
+  const raw = [
+    env?.GEMINI_API_KEY,
+    env?.GEMINI_API_KEY_2,
+    env?.GEMINI_API_KEY_3,
+  ]
+    .filter(Boolean)
+    .flatMap((v) => String(v).split(/[,\n;]+/))
+    .map((k) => k.trim())
+    .filter(Boolean);
+  return [...new Set(raw)];
+}
+
+function parseRetryAfterSeconds(message, headerVal) {
+  const fromHeader = Number(headerVal);
+  if (Number.isFinite(fromHeader) && fromHeader > 0) {
+    return Math.ceil(fromHeader);
+  }
+  const match = String(message || '').match(/retry in\s+(\d+(?:\.\d+)?)s/i);
+  if (match) {
+    return Math.max(5, Math.ceil(Number(match[1])));
+  }
+  return 45;
 }
 
 function detectImageMimeType(buffer, headerContentType) {
@@ -605,6 +1108,13 @@ function detectImageMimeType(buffer, headerContentType) {
     if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
       return 'image/gif';
     }
+  }
+  const headText = new TextDecoder('utf-8')
+    .decode(bytes.slice(0, Math.min(bytes.length, 160)))
+    .trim()
+    .toLowerCase();
+  if (headText.includes('<svg') || headerContentType.includes('svg')) {
+    return 'image/svg+xml';
   }
   if (headerContentType.includes('jpeg') || headerContentType.includes('jpg')) {
     return 'image/jpeg';
