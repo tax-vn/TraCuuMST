@@ -147,6 +147,8 @@ export interface WorkerHealthResponse {
   hasGeminiKey: boolean;
   hasCustomSolver: boolean;
   supportsLocalSession?: boolean;
+  supportsDkkdScan?: boolean;
+  supportsDkkdPdf?: boolean;
   timestamp: string;
   error?: string;
 }
@@ -176,3 +178,175 @@ export interface LookupProgress {
   etaSeconds: number | null;
   currentMst: string;
 }
+
+/* ============================================================================
+ * KIỂU DỮ LIỆU MODULE QUÉT BỐ CÁO ĐIỆN TỬ ĐKKD (7 TAB) & KHO DB MST
+ * ========================================================================== */
+
+export type AppWorkspaceTab = 'batch' | 'dkkd' | 'database';
+
+export type DkkdTabId =
+  | 'DANG_KY_MOI'
+  | 'DANG_KY_THAY_DOI'
+  | 'THONG_BAO_THAY_DOI'
+  | 'VI_PHAM_THU_HOI'
+  | 'GIAI_THE'
+  | 'LOAI_KHAC'
+  | 'HTX_TO_HOP_TAC';
+
+export interface DkkdTabMeta {
+  id: DkkdTabId;
+  label: string;
+  shortLabel: string;
+  group: 'RISK' | 'CHANGE' | 'NEW';
+  autoPdfContact: boolean;
+}
+
+export const DKKD_TAB_LIST: readonly DkkdTabMeta[] = [
+  {
+    id: 'DANG_KY_MOI',
+    label: 'ĐĂNG KÝ MỚI',
+    shortLabel: 'Đăng ký mới',
+    group: 'NEW',
+    autoPdfContact: true,
+  },
+  {
+    id: 'DANG_KY_THAY_DOI',
+    label: 'ĐĂNG KÝ THAY ĐỔI',
+    shortLabel: 'Đăng ký thay đổi',
+    group: 'CHANGE',
+    autoPdfContact: true,
+  },
+  {
+    id: 'THONG_BAO_THAY_DOI',
+    label: 'THÔNG BÁO THAY ĐỔI',
+    shortLabel: 'Thông báo thay đổi',
+    group: 'CHANGE',
+    autoPdfContact: true,
+  },
+  {
+    id: 'VI_PHAM_THU_HOI',
+    label: 'VI PHẠM/ THU HỒI',
+    shortLabel: 'Vi phạm / Thu hồi',
+    group: 'RISK',
+    autoPdfContact: false,
+  },
+  {
+    id: 'GIAI_THE',
+    label: 'GIẢI THỂ',
+    shortLabel: 'Giải thể',
+    group: 'RISK',
+    autoPdfContact: false,
+  },
+  {
+    id: 'LOAI_KHAC',
+    label: 'LOẠI KHÁC',
+    shortLabel: 'Loại khác',
+    group: 'NEW',
+    autoPdfContact: false,
+  },
+  {
+    id: 'HTX_TO_HOP_TAC',
+    label: 'HTX, LHHTX, CÁC ĐVTT VÀ TỔ HỢP TÁC',
+    shortLabel: 'HTX / Tổ hợp tác',
+    group: 'NEW',
+    autoPdfContact: false,
+  },
+] as const;
+
+export const DKKD_TAB_MAP: Record<DkkdTabId, DkkdTabMeta> = DKKD_TAB_LIST.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<DkkdTabId, DkkdTabMeta>,
+);
+
+export type DkkdSyncStatus =
+  | 'PENDING'
+  | 'LOOKUP_RUNNING'
+  | 'CREATED_IN_DB'
+  | 'UPDATED_IN_DB'
+  | 'SKIPPED_EXISTS'
+  | 'ERROR';
+
+export type DkkdPdfStatus = 'NONE' | 'FETCHING' | 'EXTRACTED' | 'FAILED';
+
+export type DkkdScanMode = 'WORKER' | 'PASTE' | 'PDF_UPLOAD' | 'DEMO';
+
+export type DkkdEnrichProvider = ProviderMode | 'dkkd_only';
+
+export interface DkkdAnnouncementRaw {
+  thoiGian: string;
+  tenDoanhNghiep: string;
+  mst: string;
+  diaDiem: string;
+  loaiThongBao: string;
+  tabId: DkkdTabId;
+  detailUrl: string;
+  pageNumber?: number;
+  pdfPostbackTarget?: string;
+  pdfPostbackArg?: string;
+  pdfInputName?: string;
+  /** Dữ liệu trích trực tiếp từ file PDF upload hoặc chế độ Demo (chỉ giữ trên RAM để đẩy vào Firestore bảo mật, không lưu thô vào IndexedDB) */
+  extractedEmail?: string;
+  extractedPhone?: string;
+  extractedAddress?: string;
+  extractedRepresentative?: string;
+}
+
+export interface DkkdAnnouncementRecord {
+  id?: number;
+  mst: string;
+  tabId: DkkdTabId;
+  thoiGian: string;
+  tenDoanhNghiep: string;
+  diaDiem: string;
+  loaiThongBao: string;
+  detailUrl: string;
+  pageNumber?: number;
+  pdfPostbackTarget?: string;
+  pdfPostbackArg?: string;
+  pdfInputName?: string;
+  syncStatus: DkkdSyncStatus;
+  pdfStatus?: DkkdPdfStatus;
+  hasExtractedEmail?: boolean;
+  hasExtractedPhone?: boolean;
+  errorMessage?: string;
+  taxTenChinhThuc?: string;
+  taxDiaChi?: string;
+  taxCoQuanThue?: string;
+  taxNguoiDaiDien?: string;
+  taxTinhTrangGoc?: string;
+  taxMucDoRuiRo?: RiskLevel;
+  scannedAt: string;
+  updatedAt?: string;
+}
+
+export interface DkkdScanLogRecord {
+  id?: number;
+  scannedAt: string;
+  tabsScanned: DkkdTabId[];
+  totalExtracted: number;
+  newMstCount: number;
+  updatedMstCount: number;
+  riskAlertCount: number;
+  pdfContactsFound?: number;
+  mode: DkkdScanMode;
+}
+
+export interface DkkdPdfExtractResult {
+  ok: boolean;
+  mst?: string;
+  tenDoanhNghiep?: string;
+  soDienThoai?: string;
+  email?: string;
+  diaChi?: string;
+  nguoiDaiDien?: string;
+  loaiThongBao?: string;
+  tabId?: DkkdTabId;
+  rawTextPreview?: string;
+  usedOcrFallback?: boolean;
+  error?: string;
+}
+

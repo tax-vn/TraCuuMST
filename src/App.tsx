@@ -17,12 +17,17 @@ import {
   Loader2,
   ShieldCheck,
   Lock,
+  FileSpreadsheet,
+  Radar,
+  Database,
 } from 'lucide-react';
 import type {
   AppSettings,
+  AppWorkspaceTab,
   BatchRow,
   CompanyEmailRecord,
   CompanyPhoneRecord,
+  DkkdAnnouncementRecord,
   KpiFilterKey,
   LookupProgress,
   ParsedExcelWorkbook,
@@ -47,7 +52,9 @@ import {
   saveCachedResult,
   saveLookupSession,
   type LookupSessionRecord,
+  type MstCacheRecord,
 } from './services/db';
+import { getMstCacheRecord } from './services/dkkdRepository';
 import { LookupQueueEngine } from './services/lookupQueue';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
@@ -72,6 +79,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { HistoryCacheModal } from './components/HistoryCacheModal';
 import { ExportModal } from './components/ExportModal';
 import { PermissionsModal } from './components/PermissionsModal';
+import { DkkdScannerPanel } from './components/DkkdScannerPanel';
+import { MstDatabaseView } from './components/MstDatabaseView';
 
 const INITIAL_PROGRESS: LookupProgress = {
   running: false,
@@ -186,6 +195,10 @@ export default function App() {
   const [parsedWorkbook, setParsedWorkbook] = useState<ParsedExcelWorkbook | null>(null);
   const [mapperOpen, setMapperOpen] = useState(false);
 
+  // Tab không gian làm việc chính (3 chế độ)
+  const [activeWorkspace, setActiveWorkspace] = useState<AppWorkspaceTab>('batch');
+  const [dbRefreshToken, setDbRefreshToken] = useState<number>(0);
+
   // Các modal / drawer
   const [selectedDetailRow, setSelectedDetailRow] = useState<BatchRow | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -196,6 +209,7 @@ export default function App() {
   // Kho Email & Số điện thoại nội bộ (tách đôi bảo mật theo quyền tài khoản)
   const [internalEmails, setInternalEmails] = useState<Record<string, CompanyEmailRecord>>({});
   const [internalPhones, setInternalPhones] = useState<Record<string, CompanyPhoneRecord>>({});
+  const [extraContactMsts, setExtraContactMsts] = useState<string[]>([]);
   const [contactsLoading, setContactsLoading] = useState(false);
   const queriedEmailMstsRef = useRef<Set<string>>(new Set());
   const queriedPhoneMstsRef = useRef<Set<string>>(new Set());
@@ -286,15 +300,18 @@ export default function App() {
     }
   }, [permissions.canViewPhone]);
 
-  // Tải lô Email & SĐT nội bộ từ Firestore theo danh sách MST đang hiển thị (chỉ gọi khi được cấp quyền)
+  // Tải lô Email & SĐT nội bộ từ Firestore theo danh sách MST đang hiển thị trên cả 3 tab (chỉ gọi khi được cấp quyền)
   const uniqueRowMstKeyString = useMemo(() => {
     const set = new Set<string>();
     for (const r of rows) {
       if (r.mstChuan) set.add(r.mstChuan);
       if (r.result?.mst) set.add(r.result.mst);
     }
+    for (const m of extraContactMsts) {
+      if (m) set.add(m);
+    }
     return Array.from(set).sort().join(',');
-  }, [rows]);
+  }, [rows, extraContactMsts]);
 
   useEffect(() => {
     if (!authReady || !user) return;
@@ -429,6 +446,105 @@ export default function App() {
       }
     },
     [],
+  );
+
+  const handleRequestLoadContactsForMsts = useCallback((msts: string[]) => {
+    if (msts.length === 0) return;
+    setExtraContactMsts((prev) => {
+      const existing = new Set(prev);
+      let added = false;
+      for (const m of msts) {
+        const clean = m.trim();
+        if (clean && !existing.has(clean)) {
+          existing.add(clean);
+          added = true;
+        }
+      }
+      return added ? Array.from(existing) : prev;
+    });
+  }, []);
+
+  const handleSingleContactExtracted = useCallback(
+    (emailRecord?: CompanyEmailRecord, phoneRecord?: CompanyPhoneRecord) => {
+      if (emailRecord) {
+        queriedEmailMstsRef.current.add(emailRecord.mst);
+        setInternalEmails((prev) => ({ ...prev, [emailRecord.mst]: emailRecord }));
+      }
+      if (phoneRecord) {
+        queriedPhoneMstsRef.current.add(phoneRecord.mst);
+        setInternalPhones((prev) => ({ ...prev, [phoneRecord.mst]: phoneRecord }));
+      }
+    },
+    [],
+  );
+
+  const handleOpenDetailFromCache = useCallback((cacheRecord: MstCacheRecord) => {
+    const v = validateAndNormalizeMst(cacheRecord.mst, true);
+    const detailRow: BatchRow = {
+      id: `db_${cacheRecord.mst}_${Date.now()}`,
+      rowIndex: 1,
+      mstGoc: cacheRecord.mst,
+      mstChuan: v.mstChuan || cacheRecord.mst,
+      lookupKey: v.lookupKey || cacheRecord.mst,
+      entityType: v.entityType,
+      validationStatus: v.status,
+      validationMessage: v.message,
+      tenCongTyGoc: '',
+      maDoiTuongGoc: cacheRecord.note || (cacheRecord.updatedSource === 'DKKD_SCAN' ? 'Quét Bố cáo ĐKKD' : 'Kho DB MST'),
+      isDuplicate: false,
+      lookupState: 'HOAN_THANH',
+      fromCache: true,
+      result: cacheRecord.data,
+    };
+    setSelectedDetailRow(detailRow);
+  }, []);
+
+  const handleOpenDetailByMst = useCallback(
+    async (mst: string, fallbackRecord?: DkkdAnnouncementRecord) => {
+      const cached = await getMstCacheRecord(mst);
+      if (cached) {
+        handleOpenDetailFromCache(cached);
+        return;
+      }
+      const v = validateAndNormalizeMst(mst, true);
+      const fallbackRow: BatchRow = {
+        id: `dkkd_${mst}_${Date.now()}`,
+        rowIndex: 1,
+        mstGoc: mst,
+        mstChuan: v.mstChuan || mst,
+        lookupKey: v.lookupKey || mst,
+        entityType: v.entityType,
+        validationStatus: v.status,
+        validationMessage: v.message,
+        tenCongTyGoc: fallbackRecord?.tenDoanhNghiep || '',
+        maDoiTuongGoc: fallbackRecord?.loaiThongBao || 'Bố cáo ĐKKD',
+        isDuplicate: false,
+        lookupState: fallbackRecord?.taxTinhTrangGoc ? 'HOAN_THANH' : 'CHO',
+        fromCache: false,
+        result: fallbackRecord?.taxTinhTrangGoc
+          ? {
+              ok: true,
+              found: true,
+              source: 'HYBRID',
+              mst,
+              tenChinhThuc: fallbackRecord.taxTenChinhThuc || fallbackRecord.tenDoanhNghiep,
+              tenQuocTe: '',
+              tenVietTat: '',
+              diaChi: fallbackRecord.taxDiaChi || fallbackRecord.diaDiem || '',
+              nguoiDaiDien: fallbackRecord.taxNguoiDaiDien || '',
+              coQuanThue: fallbackRecord.taxCoQuanThue || '',
+              ngayThayDoiThongTin: fallbackRecord.thoiGian,
+              tinhTrangGoc: fallbackRecord.taxTinhTrangGoc,
+              mucDoRuiRo: fallbackRecord.taxMucDoRuiRo || 'CHUA_XAC_THUC',
+              captchaAttempts: 0,
+              fetchedAt: fallbackRecord.updatedAt || fallbackRecord.scannedAt,
+              warning: '',
+            }
+          : undefined,
+      };
+      setSelectedDetailRow(fallbackRow);
+    },
+    [handleOpenDetailFromCache],
   );
 
   useEffect(() => {
@@ -633,6 +749,7 @@ export default function App() {
               }
             }
 
+            setDbRefreshToken((n) => n + 1);
             showToast(
               stoppedByUser ? 'info' : 'ok',
               stoppedByUser
@@ -1034,6 +1151,58 @@ export default function App() {
 
       {/* Nội dung chính */}
       <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
+        {/* Thanh chuyển đổi 3 chế độ làm việc chính (dưới Header, không sticky để tối ưu không gian) */}
+        <div
+          role="tablist"
+          aria-label="Không gian làm việc TraCuuMST Pro"
+          className="bg-white border border-slate-200 rounded-lg p-1.5 flex flex-wrap items-center gap-1.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === 'batch'}
+            onClick={() => setActiveWorkspace('batch')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+              activeWorkspace === 'batch'
+                ? 'bg-blue-700 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
+            Tra cứu MST hàng loạt
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === 'dkkd'}
+            onClick={() => setActiveWorkspace('dkkd')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+              activeWorkspace === 'dkkd'
+                ? 'bg-blue-700 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Radar className="w-4 h-4 shrink-0" />
+            Quét Bố cáo ĐKKD (7 TAB)
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeWorkspace === 'database'}
+            onClick={() => setActiveWorkspace('database')}
+            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+              activeWorkspace === 'database'
+                ? 'bg-blue-700 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Database className="w-4 h-4 shrink-0" />
+            Kho Cơ sở dữ liệu MST (DB)
+          </button>
+        </div>
+
         {/* Thông báo Chế độ Demo mềm mại, cho phép chuyển sang tra cứu dữ liệu thực ngay */}
         {settings.demoMode && (
           <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-950">
@@ -1062,6 +1231,8 @@ export default function App() {
           </div>
         )}
 
+        {activeWorkspace === 'batch' && (
+          <>
         {/* Khu vực Nhập liệu (3 phương thức: Tra nhanh, Excel/CSV, Dán trực tiếp) */}
         <InputPanel
           suggestLeadingZero={settings.suggestLeadingZero}
@@ -1268,6 +1439,42 @@ export default function App() {
             onLockedContactClick={handleLockedContactClick}
           />
         </section>
+          </>
+        )}
+
+        {activeWorkspace === 'dkkd' && (
+          <DkkdScannerPanel
+            settings={settings}
+            permissions={permissions}
+            userId={user?.uid}
+            userEmail={user?.email}
+            internalEmails={internalEmails}
+            internalPhones={internalPhones}
+            onContactsExtracted={handleSingleContactExtracted}
+            onRequestLoadContacts={handleRequestLoadContactsForMsts}
+            onLockedContactClick={handleLockedContactClick}
+            onRequestSignIn={handleTriggerSignIn}
+            onOpenDetailByMst={(mst, rec) => void handleOpenDetailByMst(mst, rec)}
+            onDatabaseChanged={() => setDbRefreshToken((n) => n + 1)}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeWorkspace === 'database' && (
+          <MstDatabaseView
+            settings={settings}
+            permissions={permissions}
+            userId={user?.uid}
+            refreshToken={dbRefreshToken}
+            internalEmails={internalEmails}
+            internalPhones={internalPhones}
+            onRequestLoadContacts={handleRequestLoadContactsForMsts}
+            onLockedContactClick={handleLockedContactClick}
+            onRequestSignIn={handleTriggerSignIn}
+            onOpenDetailFromCache={handleOpenDetailFromCache}
+            onNotify={showToast}
+          />
+        )}
       </main>
 
       {/* Footer tối giản đúng quy chuẩn */}

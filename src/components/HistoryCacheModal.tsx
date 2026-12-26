@@ -56,6 +56,9 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
     gdtOrHybrid: 0,
     vietqrOnly: 0,
     demoCount: 0,
+    dkkdAnnouncementsCount: 0,
+    dkkdScanLogsCount: 0,
+    dkkdRiskFlagCount: 0,
   });
   const [confirmClearCache, setConfirmClearCache] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -185,7 +188,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
       URL.revokeObjectURL(url);
       setFeedback({
         type: 'ok',
-        text: `Đã xuất ${cacheStats.total} bản ghi MST ra file JSON sao lưu.`,
+        text: `Đã xuất sao lưu JSON gồm ${cacheStats.total} MST, ${cacheStats.dkkdAnnouncementsCount} bố cáo ĐKKD và ${cacheStats.dkkdScanLogsCount} nhật ký quét.`,
       });
     } catch {
       setFeedback({ type: 'err', text: 'Lỗi khi xuất file sao lưu JSON.' });
@@ -198,11 +201,18 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
     e.target.value = '';
     try {
       const text = await file.text();
-      const importedCount = await importCacheFromJsonString(text);
+      const imported = await importCacheFromJsonString(text);
       await loadData(user?.uid);
+      const extras: string[] = [];
+      if (imported.dkkdAnnouncementsCount > 0) {
+        extras.push(`${imported.dkkdAnnouncementsCount} bố cáo ĐKKD`);
+      }
+      if (imported.dkkdScanLogsCount > 0) {
+        extras.push(`${imported.dkkdScanLogsCount} đợt quét`);
+      }
       setFeedback({
         type: 'ok',
-        text: `Đã nhập và hợp nhất thành công ${importedCount} bản ghi MST vào kho Cache cục bộ.`,
+        text: `Đã nhập và hợp nhất ${imported.mstCacheCount} MST${extras.length > 0 ? ` cùng ${extras.join(', ')}` : ''} vào kho dữ liệu cục bộ.`,
       });
     } catch (err) {
       setFeedback({
@@ -485,10 +495,10 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Thống kê kho cache */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-lg divide-x divide-y sm:divide-y-0 divide-slate-200 overflow-hidden">
+              {/* Thống kê kho cache & dữ liệu ĐKKD */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 border border-slate-200 rounded-lg divide-x divide-y divide-slate-200 overflow-hidden">
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Tổng MST đã lưu</div>
+                  <div className="text-[11px] text-slate-500">Tổng MST trong DB</div>
                   <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
                     {cacheStats.total}
                   </div>
@@ -500,21 +510,33 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   </div>
                 </div>
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Chỉ VietQR</div>
+                  <div className="text-[11px] text-slate-500">Chỉ VietQR / Demo</div>
                   <div className="mt-1 text-xl font-bold font-mono tabular-nums text-sky-700">
-                    {cacheStats.vietqrOnly}
+                    {cacheStats.vietqrOnly + cacheStats.demoCount}
                   </div>
                 </div>
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Dữ liệu Demo</div>
-                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-600">
-                    {cacheStats.demoCount}
+                  <div className="text-[11px] text-slate-500">Bố cáo ĐKKD đã quét</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
+                    {cacheStats.dkkdAnnouncementsCount}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-white">
+                  <div className="text-[11px] text-slate-500">Cảnh báo Vi phạm / Giải thể</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
+                    {cacheStats.dkkdRiskFlagCount}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-white">
+                  <div className="text-[11px] text-slate-500">Nhật ký đợt quét ĐKKD</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-700">
+                    {cacheStats.dkkdScanLogsCount}
                   </div>
                 </div>
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                Kho bộ nhớ đệm lưu trực tiếp trong trình duyệt (IndexedDB) giúp tra cứu lại hàng trăm MST tức thì không tốn lượt gọi Worker. Bạn có thể sao lưu ra file <span className="font-mono">.json</span> để chia sẻ kho MST cho đồng nghiệp hoặc chuyển sang máy tính khác.
+                Kho dữ liệu lưu trực tiếp trong trình duyệt (IndexedDB) gồm cả <strong>Kho DB MST</strong>, <strong>Nhật ký Bố cáo ĐKKD</strong> và <strong>Lịch sử đợt quét</strong>. File sao lưu <span className="font-mono">.json</span> hỗ trợ xuất/nhập trọn bộ 3 bảng để chuyển máy tính an toàn (tương thích ngược file sao lưu cũ).
               </p>
 
               {/* Thao tác Sao lưu / Phục hồi / Xóa */}
@@ -528,12 +550,12 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                 />
                 <button
                   type="button"
-                  disabled={cacheStats.total === 0}
+                  disabled={cacheStats.total === 0 && cacheStats.dkkdAnnouncementsCount === 0}
                   onClick={handleExportJson}
                   className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Xuất sao lưu (.json)
+                  Xuất sao lưu 3 bảng (.json)
                 </button>
                 <button
                   type="button"
