@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
   AlertCircle,
@@ -28,35 +28,25 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   DKKD_TAB_LIST,
   DKKD_TAB_MAP,
-  type AppSettings,
   type CompanyEmailRecord,
   type CompanyPhoneRecord,
   type DkkdAnnouncementRaw,
   type DkkdAnnouncementRecord,
   type DkkdEnrichProvider,
-  type DkkdScanLogRecord,
-  type DkkdScanMode,
   type DkkdTabId,
   type EffectivePermissions,
 } from '../types';
-import {
-  clearDkkdAnnouncements,
-  listDkkdAnnouncements,
-  listDkkdScanLogs,
-} from '../services/dkkdRepository';
-import {
-  DkkdSyncEngine,
-  extractSingleAnnouncementPdf,
-  fetchDkkdTabFromWorker,
-  type DkkdSyncProgress,
-} from '../services/dkkdSyncService';
+import type {
+  AutoScanIntervalMinutes,
+  DkkdAutoScannerController,
+} from '../hooks/useDkkdAutoScanner';
 import {
   DKKD_BOOKMARKLET_CODE,
-  generateSampleDkkdAnnouncements,
   parseDkkdFallbackInput,
 } from '../utils/dkkdTextParser';
 import { parseDkkdPdfFile } from '../utils/dkkdPdfParser';
@@ -66,21 +56,13 @@ import {
 } from '../utils/contactMasker';
 
 interface DkkdScannerPanelProps {
-  settings: AppSettings;
+  scanner: DkkdAutoScannerController;
   permissions: EffectivePermissions;
-  userId?: string;
-  userEmail?: string | null;
   internalEmails: Record<string, CompanyEmailRecord>;
   internalPhones: Record<string, CompanyPhoneRecord>;
-  onContactsExtracted: (
-    emailRecord?: CompanyEmailRecord,
-    phoneRecord?: CompanyPhoneRecord,
-  ) => void;
-  onRequestLoadContacts: (msts: string[]) => void;
   onLockedContactClick: (fieldLabel: 'Email' | 'Số điện thoại') => void;
   onRequestSignIn: () => void;
   onOpenDetailByMst: (mst: string, fallbackRecord?: DkkdAnnouncementRecord) => void;
-  onDatabaseChanged: () => void;
   onNotify: (type: 'ok' | 'err' | 'info', text: string) => void;
 }
 
@@ -93,36 +75,11 @@ type StatusFilterKey =
   | 'ERROR'
   | 'RISK_ONLY';
 
-type AutoScanIntervalMinutes = 0 | 30 | 60;
-
 interface ParsedPdfQueueItem {
   id: string;
   fileName: string;
   raw: DkkdAnnouncementRaw;
 }
-
-const INITIAL_SYNC_PROGRESS: DkkdSyncProgress = {
-  running: false,
-  paused: false,
-  stage: '',
-  processed: 0,
-  total: 0,
-  createdCount: 0,
-  updatedCount: 0,
-  skippedCount: 0,
-  riskAlertCount: 0,
-  pdfContactsFound: 0,
-  errorCount: 0,
-  currentMst: '',
-};
-
-const DEFAULT_SELECTED_TABS: DkkdTabId[] = [
-  'DANG_KY_MOI',
-  'DANG_KY_THAY_DOI',
-  'THONG_BAO_THAY_DOI',
-  'VI_PHAM_THU_HOI',
-  'GIAI_THE',
-];
 
 function formatCountdown(seconds: number): string {
   const m = Math.floor(Math.max(seconds, 0) / 60);
@@ -131,48 +88,41 @@ function formatCountdown(seconds: number): string {
 }
 
 export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
-  settings,
+  scanner,
   permissions,
-  userId,
-  userEmail,
   internalEmails,
   internalPhones,
-  onContactsExtracted,
-  onRequestLoadContacts,
   onLockedContactClick,
   onRequestSignIn,
   onOpenDetailByMst,
-  onDatabaseChanged,
   onNotify,
 }) => {
-  // Lựa chọn quét 7 TAB
-  const [selectedTabs, setSelectedTabs] = useState<DkkdTabId[]>(DEFAULT_SELECTED_TABS);
-  const [pagesPerTab, setPagesPerTab] = useState<number>(1);
-  const [enrichProvider, setEnrichProvider] = useState<DkkdEnrichProvider>(settings.provider);
-  const [autoLookupTax, setAutoLookupTax] = useState<boolean>(true);
-  const [autoExtractPdfContacts, setAutoExtractPdfContacts] = useState<boolean>(true);
-  const [skipExistingInDb, setSkipExistingInDb] = useState<boolean>(true);
+  const {
+    canUseDkkd,
+    config,
+    updateConfig,
+    records,
+    scanLogs,
+    loadingRecords,
+    fetchingWorker,
+    workerStageText,
+    workerErrorBanner,
+    dismissWorkerError,
+    syncProgress,
+    isBusy,
+    singlePdfBusyId,
+    countdownSec,
+    startWorkerScan,
+    runSampleScan,
+    runSyncPipeline,
+    stopAll,
+    pauseSync,
+    resumeSync,
+    retryAnnouncements,
+    readSinglePdf,
+    clearLogs,
+  } = scanner;
 
-  // Lịch quét định kỳ
-  const [autoIntervalMin, setAutoIntervalMin] = useState<AutoScanIntervalMinutes>(0);
-  const [countdownSec, setCountdownSec] = useState<number>(0);
-
-  // Trạng thái quét Worker & đồng bộ 4 bước
-  const [fetchingWorker, setFetchingWorker] = useState<boolean>(false);
-  const [workerStageText, setWorkerStageText] = useState<string>('');
-  const [workerErrorBanner, setWorkerErrorBanner] = useState<{
-    code?: string;
-    message: string;
-  } | null>(null);
-  const [syncProgress, setSyncProgress] = useState<DkkdSyncProgress>(INITIAL_SYNC_PROGRESS);
-  const engineRef = useRef<DkkdSyncEngine>(new DkkdSyncEngine());
-  const workerAbortRef = useRef<AbortController | null>(null);
-
-  // Dữ liệu hiển thị từ IndexedDB
-  const [records, setRecords] = useState<DkkdAnnouncementRecord[]>([]);
-  const [scanLogs, setScanLogs] = useState<DkkdScanLogRecord[]>([]);
-  const [loadingRecords, setLoadingRecords] = useState<boolean>(true);
-  const [singlePdfBusyId, setSinglePdfBusyId] = useState<number | null>(null);
   const [confirmClearLog, setConfirmClearLog] = useState<boolean>(false);
 
   // Chế độ Dự phòng (Copy/Paste + Bookmarklet + Kéo-thả hàng loạt file PDF)
@@ -194,332 +144,90 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
   const [pageSize, setPageSize] = useState<50 | 100>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
-  const isBusy = fetchingWorker || syncProgress.running;
-
-  const reloadLocalData = useCallback(async () => {
-    try {
-      const [annList, logs] = await Promise.all([
-        listDkkdAnnouncements(600),
-        listDkkdScanLogs(15),
-      ]);
-      setRecords(annList);
-      setScanLogs(logs);
-    } catch {
-      // Bỏ qua lỗi đọc nền
-    } finally {
-      setLoadingRecords(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void reloadLocalData();
-  }, [reloadLocalData]);
-
-  // Yêu cầu tải lô Email & SĐT bảo mật từ Firestore cho các MST đang có trong nhật ký ĐKKD
-  useEffect(() => {
-    if (records.length === 0) return;
-    const uniqueMsts = Array.from(new Set(records.map((r) => r.mst).filter(Boolean)));
-    if (uniqueMsts.length > 0) {
-      onRequestLoadContacts(uniqueMsts);
-    }
-  }, [records, onRequestLoadContacts]);
-
-  // Cập nhật từng bản ghi real-time khi động cơ đồng bộ chạy
-  const handleRecordUpserted = useCallback((record: DkkdAnnouncementRecord) => {
-    setRecords((prev) => {
-      const idx = prev.findIndex(
-        (item) =>
-          (typeof record.id === 'number' && item.id === record.id) ||
-          (item.mst === record.mst &&
-            item.tabId === record.tabId &&
-            item.thoiGian === record.thoiGian),
-      );
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = record;
-        return next;
-      }
-      return [record, ...prev];
-    });
-  }, []);
-
-  // Chạy luồng đồng bộ 4 bước cho danh sách bản ghi thô
-  const runSyncPipeline = useCallback(
-    async (
-      rawItems: DkkdAnnouncementRaw[],
-      tabsScanned: DkkdTabId[],
-      mode: DkkdScanMode,
-    ) => {
-      if (rawItems.length === 0) {
-        onNotify('info', 'Không tìm thấy Mã số thuế hợp lệ nào để đưa vào hàng đợi đồng bộ.');
-        return;
-      }
-      if (engineRef.current.isRunning()) {
-        onNotify('info', 'Hàng đợi đồng bộ ĐKKD đang chạy. Vui lòng đợi hoàn tất hoặc bấm Dừng.');
-        return;
-      }
-
-      await engineRef.current.run({
-        rawItems,
-        tabsScanned,
-        mode,
-        settings,
-        enrichProvider,
-        autoLookupTax,
-        autoExtractPdfContacts,
-        skipExistingInDb,
-        cloudUserId: userId,
-        userEmail,
-        permissions,
-        callbacks: {
-          onProgress: (p) => setSyncProgress(p),
-          onRecordUpserted: handleRecordUpserted,
-          onContactsExtracted,
-          onComplete: (summary) => {
-            onDatabaseChanged();
-            void reloadLocalData();
-            const contactNote =
-              summary.pdfContactsFound > 0
-                ? ` · Trích ${summary.pdfContactsFound} liên hệ PDF`
-                : '';
-            const riskNote =
-              summary.riskAlertCount > 0
-                ? ` · ${summary.riskAlertCount} cảnh báo rủi ro`
-                : '';
-            onNotify(
-              summary.stoppedByUser ? 'info' : 'ok',
-              summary.stoppedByUser
-                ? `Đã dừng đồng bộ ĐKKD (${summary.createdCount} mới, ${summary.updatedCount} cập nhật).`
-                : `Hoàn tất đồng bộ ${summary.totalExtracted} bố cáo: +${summary.createdCount} MST mới, ${summary.updatedCount} cập nhật${riskNote}${contactNote}.`,
-            );
-          },
-        },
-      });
-    },
-    [
-      autoExtractPdfContacts,
-      autoLookupTax,
-      enrichProvider,
-      handleRecordUpserted,
-      onContactsExtracted,
-      onDatabaseChanged,
-      onNotify,
-      permissions,
-      reloadLocalData,
-      settings,
-      skipExistingInDb,
-      userEmail,
-      userId,
-    ],
-  );
-
-  // Quét tự động qua Cloudflare Worker theo các TAB đã chọn
-  const handleStartWorkerScan = useCallback(async () => {
-    if (isBusy) return;
-    if (selectedTabs.length === 0) {
-      onNotify('err', 'Vui lòng chọn ít nhất 1 TAB Bố cáo ĐKKD để quét.');
-      return;
-    }
-
-    setWorkerErrorBanner(null);
-    setFetchingWorker(true);
-    const controller = new AbortController();
-    workerAbortRef.current = controller;
-
-    const collected: DkkdAnnouncementRaw[] = [];
-    const scannedTabsOk: DkkdTabId[] = [];
-    let firstFatalError: { code?: string; message: string } | null = null;
-
-    try {
-      for (const tab of selectedTabs) {
-        if (controller.signal.aborted) break;
-        for (let page = 1; page <= pagesPerTab; page++) {
-          if (controller.signal.aborted) break;
-          setWorkerStageText(
-            `Đang quét ${DKKD_TAB_MAP[tab].label} (Trang ${page}/${pagesPerTab})...`,
-          );
-
-          const res = await fetchDkkdTabFromWorker({
-            settings,
-            tab,
-            page,
-            signal: controller.signal,
-          });
-
-          if (!res.ok) {
-            if (!firstFatalError) {
-              firstFatalError = {
-                code: res.code,
-                message: res.error || `Không quét được TAB ${DKKD_TAB_MAP[tab].label}.`,
-              };
-            }
-            // Nếu Worker chưa gắn hoặc lỗi phiên bản -> dừng sớm thay vì gọi tiếp vô ích
-            if (res.code === 'WORKER_MISSING' || res.code === 'WORKER_OUTDATED') {
-              break;
-            }
-            break;
-          }
-
-          if (!scannedTabsOk.includes(tab)) scannedTabsOk.push(tab);
-          collected.push(...res.items);
-
-          if (!res.hasNextPage) break;
-        }
-        if (
-          firstFatalError &&
-          (firstFatalError.code === 'WORKER_MISSING' ||
-            firstFatalError.code === 'WORKER_OUTDATED')
-        ) {
-          break;
-        }
-      }
-    } finally {
-      setFetchingWorker(false);
-      setWorkerStageText('');
-      workerAbortRef.current = null;
-    }
-
-    if (firstFatalError && collected.length === 0) {
-      setWorkerErrorBanner(firstFatalError);
-      onNotify('err', firstFatalError.message);
-      return;
-    }
-
-    if (firstFatalError && collected.length > 0) {
-      setWorkerErrorBanner({
-        code: firstFatalError.code,
-        message: `Đã lấy được ${collected.length} bố cáo, nhưng một số TAB gặp trở ngại: ${firstFatalError.message}`,
-      });
-    }
-
-    if (collected.length === 0) {
-      setWorkerErrorBanner({
-        code: 'DKKD_PARSE_ERROR',
-        message:
-          'Không tách được dòng bố cáo nào từ cổng ĐKKD. Bạn có thể chuyển sang Chế độ Dự phòng (Copy/Paste hoặc tải PDF) hoặc chạy Quét mẫu thử nghiệm.',
-      });
-      return;
-    }
-
-    await runSyncPipeline(
-      collected,
-      scannedTabsOk.length > 0 ? scannedTabsOk : selectedTabs,
-      'WORKER',
-    );
-  }, [isBusy, onNotify, pagesPerTab, runSyncPipeline, selectedTabs, settings]);
-
-  // Chế độ Quét mẫu thử nghiệm (1 click test đủ 7 TAB + mô phỏng tách SĐT/Email PDF cho DN Mới & Thay đổi)
-  const handleRunSampleScan = useCallback(async () => {
-    if (isBusy) return;
-    const targetTabs = selectedTabs.length > 0 ? selectedTabs : DKKD_TAB_LIST.map((t) => t.id);
-    setWorkerErrorBanner(null);
-    const sampleItems = generateSampleDkkdAnnouncements(targetTabs);
-    await runSyncPipeline(sampleItems, targetTabs, 'DEMO');
-  }, [isBusy, runSyncPipeline, selectedTabs]);
-
-  // Lịch quét định kỳ (30 phút / 1 giờ) kèm đồng hồ đếm ngược trực tiếp
-  const handleStartWorkerScanRef = useRef(handleStartWorkerScan);
-  handleStartWorkerScanRef.current = handleStartWorkerScan;
-  const isBusyRef = useRef(isBusy);
-  isBusyRef.current = isBusy;
-
-  useEffect(() => {
-    if (autoIntervalMin === 0) {
-      setCountdownSec(0);
-      return;
-    }
-    const totalSeconds = autoIntervalMin * 60;
-    setCountdownSec(totalSeconds);
-
-    const timer = window.setInterval(() => {
-      setCountdownSec((prev) => {
-        if (prev <= 1) {
-          if (!isBusyRef.current) {
-            void handleStartWorkerScanRef.current();
-          }
-          return totalSeconds;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [autoIntervalMin]);
-
-  // Dừng tất cả (cả Worker fetch và SyncEngine)
-  const handleStopAll = () => {
-    workerAbortRef.current?.abort();
-    engineRef.current.stop();
-  };
-
-  // Tra lại các dòng lỗi hoặc tra lại 1 bản ghi đơn lẻ
-  const handleRetryAnnouncements = async (targetRecords: DkkdAnnouncementRecord[]) => {
-    if (isBusy || targetRecords.length === 0) return;
-    const rawItems: DkkdAnnouncementRaw[] = targetRecords.map((r) => ({
-      thoiGian: r.thoiGian,
-      tenDoanhNghiep: r.tenDoanhNghiep,
-      mst: r.mst,
-      diaDiem: r.diaDiem,
-      loaiThongBao: r.loaiThongBao,
-      tabId: r.tabId,
-      detailUrl: r.detailUrl,
-      pageNumber: r.pageNumber,
-      pdfPostbackTarget: r.pdfPostbackTarget,
-      pdfPostbackArg: r.pdfPostbackArg,
-      pdfInputName: r.pdfInputName,
-    }));
-    const tabs = Array.from(new Set(rawItems.map((i) => i.tabId)));
-    await runSyncPipeline(rawItems, tabs, 'WORKER');
-  };
-
-  // Đọc file PDF Bố cáo riêng lẻ cho 1 dòng trong bảng
-  const handleReadSinglePdf = async (record: DkkdAnnouncementRecord) => {
-    if (typeof record.id !== 'number') return;
-    setSinglePdfBusyId(record.id);
-    try {
-      const res = await extractSingleAnnouncementPdf({
-        record,
-        settings,
-        userEmail,
-        permissions,
-      });
-      await reloadLocalData();
-      if (!res.ok) {
-        onNotify(
-          'err',
-          res.error ||
-            'Không tải được file PDF trực tiếp từ cổng ĐKKD. Bạn có thể tải PDF về máy rồi kéo thả vào mục Dự phòng PDF.',
-        );
-        return;
-      }
-      if (res.emailRecord || res.phoneRecord) {
-        onContactsExtracted(res.emailRecord, res.phoneRecord);
-      }
-      if (res.foundEmail || res.foundPhone) {
-        const parts: string[] = [];
-        if (res.foundPhone) parts.push('Số điện thoại');
-        if (res.foundEmail) parts.push('Email');
-        const permHint =
-          permissions.isPrimaryAdmin || permissions.canEditContact
-            ? 'và đã lưu vào kho liên hệ bảo mật.'
-            : '(tài khoản hiện tại chưa có quyền ghi vào kho liên hệ nội bộ).';
-        onNotify('ok', `Đã trích ${parts.join(' & ')} từ PDF cho MST ${record.mst} ${permHint}`);
-      } else {
-        onNotify(
-          'info',
-          `Đã đọc xong PDF của MST ${record.mst} nhưng không thấy trường SĐT hoặc Email dạng văn bản (có thể PDF dạng ảnh scan).`,
-        );
-      }
-    } finally {
-      setSinglePdfBusyId(null);
-    }
-  };
-
   // Phân tích live đầu vào dự phòng Copy/Paste/HTML/Bookmarklet
   const parsedPastePreview = useMemo(() => {
     if (!pasteInput.trim()) return [];
     return parseDkkdFallbackInput(pasteInput, fallbackTabId);
   }, [pasteInput, fallbackTabId]);
+
+  // KPI tổng hợp
+  const kpi = useMemo(() => {
+    let created = 0;
+    let updated = 0;
+    let risk = 0;
+    let pending = 0;
+    let errors = 0;
+
+    for (const r of records) {
+      if (r.syncStatus === 'CREATED_IN_DB') created += 1;
+      else if (r.syncStatus === 'UPDATED_IN_DB') updated += 1;
+      else if (r.syncStatus === 'PENDING' || r.syncStatus === 'LOOKUP_RUNNING') pending += 1;
+      else if (r.syncStatus === 'ERROR') errors += 1;
+
+      if (r.tabId === 'VI_PHAM_THU_HOI' || r.tabId === 'GIAI_THE') {
+        risk += 1;
+      }
+    }
+
+    return {
+      total: records.length,
+      created,
+      updated,
+      risk,
+      pending,
+      errors,
+    };
+  }, [records]);
+
+  const provinceOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of records) {
+      if (r.diaDiem && r.diaDiem.trim()) set.add(r.diaDiem.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [records]);
+
+  const filteredRecords = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return records.filter((r) => {
+      if (tabFilter !== 'ALL' && r.tabId !== tabFilter) return false;
+      if (provinceFilter !== 'ALL' && (r.diaDiem || '').trim() !== provinceFilter) return false;
+      if (statusFilter === 'RISK_ONLY') {
+        if (r.tabId !== 'VI_PHAM_THU_HOI' && r.tabId !== 'GIAI_THE') return false;
+      } else if (statusFilter === 'PENDING') {
+        if (r.syncStatus !== 'PENDING' && r.syncStatus !== 'LOOKUP_RUNNING') return false;
+      } else if (statusFilter !== 'ALL' && r.syncStatus !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.mst} ${r.tenDoanhNghiep} ${r.taxTenChinhThuc || ''} ${r.loaiThongBao} ${r.diaDiem} ${r.taxDiaChi || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [records, tabFilter, provinceFilter, statusFilter, searchQuery]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [tabFilter, provinceFilter, statusFilter, searchQuery, pageSize]);
+
+  // Bảo vệ tầng component: không hiển thị bất kỳ giao diện ĐKKD nào nếu không phải Quản trị chính
+  if (!canUseDkkd) {
+    return null;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const paginatedRecords = filteredRecords.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
+
+  const toggleTab = (tabId: DkkdTabId) => {
+    const nextTabs = config.selectedTabs.includes(tabId)
+      ? config.selectedTabs.filter((id) => id !== tabId)
+      : [...config.selectedTabs, tabId];
+    updateConfig({ selectedTabs: nextTabs });
+  };
 
   const handleCopyBookmarklet = async () => {
     try {
@@ -546,10 +254,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     await runSyncPipeline(parsedPastePreview, tabs, 'PASTE');
   };
 
-  // Xử lý kéo-thả / chọn nhiều file PDF Bố cáo từ máy tính
   const handlePdfFilesSelected = async (fileList: FileList | File[]) => {
-    const pdfFiles = Array.from(fileList).filter((f) =>
-      f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf',
+    const pdfFiles = Array.from(fileList).filter(
+      (f) => f.name.toLowerCase().endsWith('.pdf') || f.type === 'application/pdf',
     );
     if (pdfFiles.length === 0) {
       onNotify('err', 'Vui lòng chọn các tệp định dạng .pdf tải từ cổng Bố cáo ĐKKD.');
@@ -620,83 +327,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     await runSyncPipeline(rawList, tabs, 'PDF_UPLOAD');
   };
 
-  // Thao tác chọn TAB
-  const toggleTab = (tabId: DkkdTabId) => {
-    setSelectedTabs((prev) =>
-      prev.includes(tabId) ? prev.filter((id) => id !== tabId) : [...prev, tabId],
-    );
-  };
-
-  // KPI tổng hợp
-  const kpi = useMemo(() => {
-    let created = 0;
-    let updated = 0;
-    let risk = 0;
-    let pending = 0;
-    let errors = 0;
-
-    for (const r of records) {
-      if (r.syncStatus === 'CREATED_IN_DB') created += 1;
-      else if (r.syncStatus === 'UPDATED_IN_DB') updated += 1;
-      else if (r.syncStatus === 'PENDING' || r.syncStatus === 'LOOKUP_RUNNING') pending += 1;
-      else if (r.syncStatus === 'ERROR') errors += 1;
-
-      if (r.tabId === 'VI_PHAM_THU_HOI' || r.tabId === 'GIAI_THE') {
-        risk += 1;
-      }
-    }
-
-    return {
-      total: records.length,
-      created,
-      updated,
-      risk,
-      pending,
-      errors,
-    };
-  }, [records]);
-
-  // Danh sách Tỉnh/Thành phố động cho bộ lọc
-  const provinceOptions = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of records) {
-      if (r.diaDiem && r.diaDiem.trim()) set.add(r.diaDiem.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [records]);
-
-  // Lọc bảng
-  const filteredRecords = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return records.filter((r) => {
-      if (tabFilter !== 'ALL' && r.tabId !== tabFilter) return false;
-      if (provinceFilter !== 'ALL' && (r.diaDiem || '').trim() !== provinceFilter) return false;
-      if (statusFilter === 'RISK_ONLY') {
-        if (r.tabId !== 'VI_PHAM_THU_HOI' && r.tabId !== 'GIAI_THE') return false;
-      } else if (statusFilter === 'PENDING') {
-        if (r.syncStatus !== 'PENDING' && r.syncStatus !== 'LOOKUP_RUNNING') return false;
-      } else if (statusFilter !== 'ALL' && r.syncStatus !== statusFilter) {
-        return false;
-      }
-      if (q) {
-        const hay = `${r.mst} ${r.tenDoanhNghiep} ${r.taxTenChinhThuc || ''} ${r.loaiThongBao} ${r.diaDiem} ${r.taxDiaChi || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [records, tabFilter, provinceFilter, statusFilter, searchQuery]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [tabFilter, provinceFilter, statusFilter, searchQuery, pageSize]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
-  const paginatedRecords = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
-    return filteredRecords.slice(start, start + pageSize);
-  }, [filteredRecords, currentPage, pageSize]);
-
-  // Xuất Excel danh sách quét ĐKKD (ép kiểu text '@' giữ số 0 đầu + tuân thủ tuyệt đối RBAC)
   const handleExportDkkdExcel = () => {
     if (!permissions.canExportExcel) {
       if (!permissions.isSignedIn) {
@@ -773,7 +403,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     });
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rowsData]);
-    // Ép kiểu Text '@' cho cột Mã số thuế (col 3) và cột Số điện thoại để tuyệt đối không mất số 0 đầu
     const phoneColIdx = permissions.canViewPhone
       ? permissions.canViewEmail
         ? 14
@@ -828,7 +457,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Khu vực 1: Bảng điều khiển Quét 7 TAB Bố cáo Điện tử ĐKKD */}
+      {/* Khu vực 1: Bảng điều khiển Quét 7 TAB Bố cáo Điện tử ĐKKD (chỉ dành cho Quản trị chính) */}
       <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
           <div>
@@ -837,7 +466,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               Quét Bố cáo Điện tử ĐKKD (bocaodientu.dkkd.gov.vn)
             </h2>
             <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-              Tự động quét 7 TAB bố cáo, tách Mã số DN, tra cứu tình trạng thuế GDT/VietQR, đọc file PDF bố cáo lấy SĐT & Email (cho cả DN Mới thành lập và DN Đang làm thủ tục thay đổi) và tự động cập nhật Kho DB MST.
+              Tính năng dành riêng cho tài khoản Quản trị chính. Tự động quét 7 TAB bố cáo, tách Mã số DN, tra cứu tình trạng thuế GDT/VietQR, trích SĐT & Email từ PDF và cập nhật Kho DB MST.
             </p>
           </div>
 
@@ -845,7 +474,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => setSelectedTabs(DKKD_TAB_LIST.map((t) => t.id))}
+              onClick={() => updateConfig({ selectedTabs: DKKD_TAB_LIST.map((t) => t.id) })}
               className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md cursor-pointer disabled:opacity-50"
             >
               Chọn tất cả
@@ -854,7 +483,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               type="button"
               disabled={isBusy}
               onClick={() =>
-                setSelectedTabs(['DANG_KY_MOI', 'DANG_KY_THAY_DOI', 'THONG_BAO_THAY_DOI'])
+                updateConfig({
+                  selectedTabs: ['DANG_KY_MOI', 'DANG_KY_THAY_DOI', 'THONG_BAO_THAY_DOI'],
+                })
               }
               className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50/70 hover:bg-blue-100/70 border border-blue-200 rounded-md cursor-pointer disabled:opacity-50"
             >
@@ -863,7 +494,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => setSelectedTabs(['VI_PHAM_THU_HOI', 'GIAI_THE'])}
+              onClick={() =>
+                updateConfig({ selectedTabs: ['VI_PHAM_THU_HOI', 'GIAI_THE'] })
+              }
               className="px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50/70 hover:bg-red-100/70 border border-red-200 rounded-md cursor-pointer disabled:opacity-50"
             >
               Chỉ chọn Cảnh báo (Vi phạm / Giải thể)
@@ -871,10 +504,43 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           </div>
         </div>
 
+        {/* Chế độ Tự động quét khi App khởi động */}
+        <div className="p-3 rounded-md border border-blue-200 bg-blue-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none text-slate-800">
+            <input
+              type="checkbox"
+              checked={config.autoScanOnStartup}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                updateConfig({ autoScanOnStartup: checked });
+                onNotify(
+                  'info',
+                  checked
+                    ? 'Đã bật chế độ Tự động quét ĐKKD ngay khi khởi động Web App.'
+                    : 'Đã tắt chế độ Tự động quét ĐKKD khi khởi động Web App.',
+                );
+              }}
+              className="mt-0.5 rounded border-blue-400 text-blue-700 focus:ring-blue-600"
+            />
+            <span className="leading-snug">
+              <strong className="text-blue-950 inline-flex items-center gap-1">
+                <Zap className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                Chế độ Auto: Tự động quét hệ thống ĐKKD ngay khi khởi động Web App
+              </strong>
+              <span className="block text-[11px] text-slate-600 mt-0.5">
+                Mỗi khi bạn mở ứng dụng với tài khoản quản trị chính, hệ thống tự động quét ngầm các TAB đã chọn bên dưới và cập nhật tức thì vào Kho DB MST.
+              </span>
+            </span>
+          </label>
+          <span className="text-[11px] font-semibold text-blue-800 whitespace-nowrap shrink-0">
+            {config.autoScanOnStartup ? 'Đang bật Auto khởi động' : 'Đang tắt'}
+          </span>
+        </div>
+
         {/* Lưới chọn 7 TAB ĐKKD */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {DKKD_TAB_LIST.map((tab) => {
-            const checked = selectedTabs.includes(tab.id);
+            const checked = config.selectedTabs.includes(tab.id);
             const isRisk = tab.group === 'RISK';
             return (
               <label
@@ -916,9 +582,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               Số trang quét mỗi TAB
             </label>
             <select
-              value={pagesPerTab}
+              value={config.pagesPerTab}
               disabled={isBusy}
-              onChange={(e) => setPagesPerTab(Number(e.target.value))}
+              onChange={(e) => updateConfig({ pagesPerTab: Number(e.target.value) })}
               className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
             >
               {[1, 2, 3, 4, 5].map((p) => (
@@ -934,9 +600,11 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               Nguồn tra cứu chi tiết MST
             </label>
             <select
-              value={enrichProvider}
+              value={config.enrichProvider}
               disabled={isBusy}
-              onChange={(e) => setEnrichProvider(e.target.value as DkkdEnrichProvider)}
+              onChange={(e) =>
+                updateConfig({ enrichProvider: e.target.value as DkkdEnrichProvider })
+              }
               className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
             >
               <option value="hybrid">HYBRID — GDT + VietQR (Mặc định)</option>
@@ -948,21 +616,23 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide mb-1">
-              Lịch quét tự động khi mở tab
+              Lịch quét tự động định kỳ
             </label>
             <div className="flex items-center gap-2">
               <select
-                value={autoIntervalMin}
+                value={config.autoIntervalMin}
                 onChange={(e) =>
-                  setAutoIntervalMin(Number(e.target.value) as AutoScanIntervalMinutes)
+                  updateConfig({
+                    autoIntervalMin: Number(e.target.value) as AutoScanIntervalMinutes,
+                  })
                 }
                 className="flex-1 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
               >
-                <option value={0}>Tắt (Quét thủ công)</option>
-                <option value={30}>Mỗi 30 phút</option>
-                <option value={60}>Mỗi 1 giờ</option>
+                <option value={0}>Tắt lặp định kỳ</option>
+                <option value={30}>Lặp lại mỗi 30 phút</option>
+                <option value={60}>Lặp lại mỗi 1 giờ</option>
               </select>
-              {autoIntervalMin > 0 && (
+              {config.autoIntervalMin > 0 && (
                 <span className="h-9 px-2.5 inline-flex items-center gap-1 text-xs font-mono tabular-nums text-blue-800 bg-blue-50 border border-blue-200 rounded-md shrink-0">
                   <Clock className="w-3.5 h-3.5" />
                   {formatCountdown(countdownSec)}
@@ -977,9 +647,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           <label className="flex items-start gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={autoLookupTax}
+              checked={config.autoLookupTax}
               disabled={isBusy}
-              onChange={(e) => setAutoLookupTax(e.target.checked)}
+              onChange={(e) => updateConfig({ autoLookupTax: e.target.checked })}
               className="mt-0.5 rounded border-slate-300 text-blue-700"
             />
             <span>Tự động tra cứu MST & Cập nhật vào DB ngay sau khi quét</span>
@@ -988,9 +658,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           <label className="flex items-start gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={autoExtractPdfContacts}
+              checked={config.autoExtractPdfContacts}
               disabled={isBusy}
-              onChange={(e) => setAutoExtractPdfContacts(e.target.checked)}
+              onChange={(e) => updateConfig({ autoExtractPdfContacts: e.target.checked })}
               className="mt-0.5 rounded border-slate-300 text-blue-700"
             />
             <span>
@@ -1002,9 +672,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           <label className="flex items-start gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={skipExistingInDb}
+              checked={config.skipExistingInDb}
               disabled={isBusy}
-              onChange={(e) => setSkipExistingInDb(e.target.checked)}
+              onChange={(e) => updateConfig({ skipExistingInDb: e.target.checked })}
               className="mt-0.5 rounded border-slate-300 text-blue-700"
             />
             <span>
@@ -1020,17 +690,17 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
             <>
               <button
                 type="button"
-                disabled={selectedTabs.length === 0}
-                onClick={() => void handleStartWorkerScan()}
+                disabled={config.selectedTabs.length === 0}
+                onClick={() => void startWorkerScan()}
                 className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5" />
-                Bắt đầu Quét & Cập nhật DB ({selectedTabs.length} TAB)
+                Bắt đầu Quét & Cập nhật DB ({config.selectedTabs.length} TAB)
               </button>
 
               <button
                 type="button"
-                onClick={() => void handleRunSampleScan()}
+                onClick={() => void runSampleScan()}
                 className="px-3.5 py-2 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -1054,9 +724,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 <button
                   type="button"
                   onClick={() =>
-                    void handleRetryAnnouncements(
-                      records.filter((r) => r.syncStatus === 'ERROR'),
-                    )
+                    void retryAnnouncements(records.filter((r) => r.syncStatus === 'ERROR'))
                   }
                   className="px-3 py-2 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                 >
@@ -1071,10 +739,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 (syncProgress.paused ? (
                   <button
                     type="button"
-                    onClick={() => {
-                      engineRef.current.resume();
-                      setSyncProgress((p) => ({ ...p, paused: false }));
-                    }}
+                    onClick={resumeSync}
                     className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -1083,10 +748,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      engineRef.current.pause();
-                      setSyncProgress((p) => ({ ...p, paused: true }));
-                    }}
+                    onClick={pauseSync}
                     className="px-4 py-2 text-xs font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Pause className="w-3.5 h-3.5" />
@@ -1096,7 +758,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
               <button
                 type="button"
-                onClick={handleStopAll}
+                onClick={stopAll}
                 className="px-3.5 py-2 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5" />
@@ -1168,14 +830,14 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => void handleRunSampleScan()}
+                onClick={() => void runSampleScan()}
                 className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white border border-blue-300 hover:bg-blue-50 rounded-md whitespace-nowrap cursor-pointer"
               >
                 Chạy Quét mẫu
               </button>
               <button
                 type="button"
-                onClick={() => setWorkerErrorBanner(null)}
+                onClick={dismissWorkerError}
                 aria-label="Đóng thông báo lỗi"
                 className="p-1 text-amber-700 hover:text-amber-950 cursor-pointer"
               >
@@ -1650,10 +1312,8 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
-                      await clearDkkdAnnouncements();
-                      setRecords([]);
+                      await clearLogs();
                       setConfirmClearLog(false);
-                      onNotify('ok', 'Đã xóa nhật ký bố cáo quét (Kho DB MST vẫn được giữ nguyên).');
                     }}
                     className="h-8 px-2.5 font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md cursor-pointer"
                   >
@@ -1774,16 +1434,13 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                           )}
                         </td>
 
-                        {/* Cột Email & SĐT tuân thủ tuyệt đối RBAC */}
                         <td className="px-3 py-2.5 whitespace-normal break-words space-y-1">
-                          {/* Email */}
                           <div>
                             {!permissions.canViewEmail ? (
                               <button
                                 type="button"
                                 onClick={() => onLockedContactClick('Email')}
                                 className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-blue-700 font-mono cursor-pointer"
-                                title="Bấm để đăng nhập hoặc xem quyền truy cập Email"
                               >
                                 <Lock className="w-3 h-3 shrink-0" />
                                 {getMaskedEmailPlaceholder()}
@@ -1802,14 +1459,12 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                             )}
                           </div>
 
-                          {/* Số điện thoại */}
                           <div>
                             {!permissions.canViewPhone ? (
                               <button
                                 type="button"
                                 onClick={() => onLockedContactClick('Số điện thoại')}
                                 className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-blue-700 font-mono cursor-pointer"
-                                title="Bấm để đăng nhập hoặc xem quyền truy cập Số điện thoại"
                               >
                                 <Lock className="w-3 h-3 shrink-0" />
                                 {getMaskedPhonePlaceholder()}
@@ -1946,7 +1601,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                               <button
                                 type="button"
                                 disabled={singlePdfBusyId === r.id || isBusy}
-                                onClick={() => void handleReadSinglePdf(r)}
+                                onClick={() => void readSinglePdf(r)}
                                 title="Đọc file PDF Bố cáo để trích SĐT & Email"
                                 className="px-2 py-1 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                               >
@@ -1962,7 +1617,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => void handleRetryAnnouncements([r])}
+                              onClick={() => void retryAnnouncements([r])}
                               title="Tra cứu thuế & đồng bộ lại bản ghi này"
                               className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded disabled:opacity-50 cursor-pointer"
                             >
@@ -1977,7 +1632,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               </table>
             </div>
 
-            {/* Chân bảng phân trang */}
             <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-mono tabular-nums">
               <span>
                 Hiển thị {(currentPage - 1) * pageSize + 1}–

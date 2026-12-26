@@ -81,6 +81,9 @@ import { ExportModal } from './components/ExportModal';
 import { PermissionsModal } from './components/PermissionsModal';
 import { DkkdScannerPanel } from './components/DkkdScannerPanel';
 import { MstDatabaseView } from './components/MstDatabaseView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { useDkkdAutoScanner } from './hooks/useDkkdAutoScanner';
 
 const INITIAL_PROGRESS: LookupProgress = {
   running: false,
@@ -546,6 +549,26 @@ export default function App() {
     },
     [handleOpenDetailFromCache],
   );
+
+  // Động cơ Quét ĐKKD + Auto Quét khi khởi động (chỉ hoạt động duy nhất cho tài khoản thongbao.khaithue@gmail.com)
+  const dkkdScanner = useDkkdAutoScanner({
+    authReady,
+    userId: user?.uid,
+    userEmail: user?.email,
+    permissions,
+    settings,
+    onContactsExtracted: handleSingleContactExtracted,
+    onRequestLoadContacts: handleRequestLoadContactsForMsts,
+    onDatabaseChanged: () => setDbRefreshToken((n) => n + 1),
+    onNotify: showToast,
+  });
+
+  // Nếu đang mở tab ĐKKD mà người dùng đăng xuất hoặc không phải quản trị chính -> lập tức chuyển về tab Tra cứu hàng loạt
+  useEffect(() => {
+    if (activeWorkspace === 'dkkd' && !dkkdScanner.canUseDkkd) {
+      setActiveWorkspace('batch');
+    }
+  }, [activeWorkspace, dkkdScanner.canUseDkkd]);
 
   useEffect(() => {
     if (!toast) return;
@@ -1031,8 +1054,9 @@ export default function App() {
             )}
           </nav>
 
-          {/* Vùng 3: Tài khoản đồng bộ Firebase + nút hành động chính */}
+          {/* Vùng 3: Nút cài Web App + Tài khoản đồng bộ Firebase + nút hành động chính */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
             {authReady &&
               (user ? (
                 <div className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 bg-slate-50 border border-slate-200 rounded-md">
@@ -1172,20 +1196,27 @@ export default function App() {
             Tra cứu MST hàng loạt
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeWorkspace === 'dkkd'}
-            onClick={() => setActiveWorkspace('dkkd')}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
-              activeWorkspace === 'dkkd'
-                ? 'bg-blue-700 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <Radar className="w-4 h-4 shrink-0" />
-            Quét Bố cáo ĐKKD (7 TAB)
-          </button>
+          {/* Chỉ duy nhất tài khoản Quản trị chính (thongbao.khaithue@gmail.com) mới nhìn thấy và dùng được Quét ĐKKD */}
+          {dkkdScanner.canUseDkkd && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeWorkspace === 'dkkd'}
+              onClick={() => setActiveWorkspace('dkkd')}
+              className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                activeWorkspace === 'dkkd'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              {dkkdScanner.isBusy ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+              ) : (
+                <Radar className="w-4 h-4 shrink-0" />
+              )}
+              Quét Bố cáo ĐKKD (7 TAB)
+            </button>
+          )}
 
           <button
             type="button"
@@ -1202,6 +1233,55 @@ export default function App() {
             Kho Cơ sở dữ liệu MST (DB)
           </button>
         </div>
+
+        {/* Thanh trạng thái Auto Quét ĐKKD ngầm (chỉ hiện cho Quản trị chính khi đang ở tab khác) */}
+        {dkkdScanner.canUseDkkd &&
+          activeWorkspace !== 'dkkd' &&
+          (dkkdScanner.isBusy || dkkdScanner.startupBannerText) && (
+            <div className="bg-white border border-blue-200 rounded-lg px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-slate-800 min-w-0">
+                {dkkdScanner.isBusy ? (
+                  <Loader2 className="w-4 h-4 text-blue-700 animate-spin shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                )}
+                <span className="truncate font-medium">
+                  {dkkdScanner.fetchingWorker
+                    ? dkkdScanner.workerStageText || 'Auto quét ĐKKD: Đang lấy dữ liệu 7 TAB...'
+                    : dkkdScanner.syncProgress.running
+                      ? `Auto quét ĐKKD: ${dkkdScanner.syncProgress.processed}/${dkkdScanner.syncProgress.total} bố cáo (+${dkkdScanner.syncProgress.createdCount} mới, ${dkkdScanner.syncProgress.updatedCount} cập nhật)`
+                      : dkkdScanner.startupBannerText}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveWorkspace('dkkd')}
+                  className="px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
+                >
+                  Xem tab ĐKKD
+                </button>
+                {dkkdScanner.isBusy ? (
+                  <button
+                    type="button"
+                    onClick={dkkdScanner.stopAll}
+                    className="px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                  >
+                    Dừng
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={dkkdScanner.dismissStartupBanner}
+                    aria-label="Đóng thông báo"
+                    className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* Thông báo Chế độ Demo mềm mại, cho phép chuyển sang tra cứu dữ liệu thực ngay */}
         {settings.demoMode && (
@@ -1442,20 +1522,15 @@ export default function App() {
           </>
         )}
 
-        {activeWorkspace === 'dkkd' && (
+        {dkkdScanner.canUseDkkd && activeWorkspace === 'dkkd' && (
           <DkkdScannerPanel
-            settings={settings}
+            scanner={dkkdScanner}
             permissions={permissions}
-            userId={user?.uid}
-            userEmail={user?.email}
             internalEmails={internalEmails}
             internalPhones={internalPhones}
-            onContactsExtracted={handleSingleContactExtracted}
-            onRequestLoadContacts={handleRequestLoadContactsForMsts}
             onLockedContactClick={handleLockedContactClick}
             onRequestSignIn={handleTriggerSignIn}
             onOpenDetailByMst={(mst, rec) => void handleOpenDetailByMst(mst, rec)}
-            onDatabaseChanged={() => setDbRefreshToken((n) => n + 1)}
             onNotify={showToast}
           />
         )}
@@ -1484,6 +1559,9 @@ export default function App() {
           <span>Dữ liệu Excel & bộ nhớ đệm được xử lý trực tiếp trên trình duyệt của bạn</span>
         </div>
       </footer>
+
+      {/* Chỉ báo trạng thái Ngoại tuyến cho PWA */}
+      <OfflineIndicator />
 
       {/* Toast thông báo gọn góc dưới bên phải */}
       {toast && (

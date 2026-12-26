@@ -187,7 +187,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     startOfToday.setHours(0, 0, 0, 0);
 
     return records.filter((r) => {
-      if (riskOnly && !r.dkkdRiskFlag) return false;
+      if (permissions.isPrimaryAdmin && riskOnly && !r.dkkdRiskFlag) return false;
       if (statusFilter !== 'ALL' && r.data?.mucDoRuiRo !== statusFilter) return false;
       if (provinceFilter !== 'ALL' && extractProvinceLabel(r) !== provinceFilter) return false;
 
@@ -204,11 +204,17 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       }
       return true;
     });
-  }, [records, riskOnly, statusFilter, provinceFilter, dateFilter, searchQuery]);
+  }, [records, permissions.isPrimaryAdmin, riskOnly, statusFilter, provinceFilter, dateFilter, searchQuery]);
 
   useEffect(() => {
     setCurrentPage(1);
   }, [riskOnly, statusFilter, provinceFilter, dateFilter, searchQuery, pageSize]);
+
+  useEffect(() => {
+    if (!permissions.isPrimaryAdmin && riskOnly) {
+      setRiskOnly(false);
+    }
+  }, [permissions.isPrimaryAdmin, riskOnly]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
   const paginatedRecords = useMemo(() => {
@@ -310,6 +316,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       return;
     }
 
+    const showDkkdCols = permissions.isPrimaryAdmin;
     const headers = [
       'STT',
       'Mã số thuế',
@@ -321,10 +328,14 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       'Tình trạng thuế GDT',
       'Mức độ rủi ro',
       'Nguồn cập nhật',
-      'TAB ĐKKD gần nhất',
-      'Loại thông báo ĐKKD',
-      'Thời gian bố cáo ĐKKD',
-      'Cảnh báo Vi phạm / Giải thể',
+      ...(showDkkdCols
+        ? [
+            'TAB ĐKKD gần nhất',
+            'Loại thông báo ĐKKD',
+            'Thời gian bố cáo ĐKKD',
+            'Cảnh báo Vi phạm / Giải thể',
+          ]
+        : []),
       'Ghi chú nội bộ',
       ...(permissions.canViewEmail ? ['Email doanh nghiệp'] : []),
       ...(permissions.canViewPhone ? ['Số điện thoại'] : []),
@@ -344,11 +355,19 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
         r.data?.ngayDangKy || '',
         r.data?.tinhTrangGoc || '',
         r.data?.mucDoRuiRo || '',
-        r.updatedSource === 'DKKD_SCAN' ? 'Quét ĐKKD' : 'Tra cứu thủ công',
-        r.dkkdTab ? DKKD_TAB_MAP[r.dkkdTab]?.label || r.dkkdTab : '',
-        r.dkkdLoaiThongBao || '',
-        r.dkkdThoiGianPhatSinh || '',
-        r.dkkdRiskFlag ? 'CÓ CẢNH BÁO' : '',
+        showDkkdCols && r.updatedSource === 'DKKD_SCAN'
+          ? 'Quét ĐKKD'
+          : showDkkdCols
+            ? 'Tra cứu thủ công'
+            : r.source || 'Tra cứu',
+        ...(showDkkdCols
+          ? [
+              r.dkkdTab ? DKKD_TAB_MAP[r.dkkdTab]?.label || r.dkkdTab : '',
+              r.dkkdLoaiThongBao || '',
+              r.dkkdThoiGianPhatSinh || '',
+              r.dkkdRiskFlag ? 'CÓ CẢNH BÁO' : '',
+            ]
+          : []),
         r.note || '',
       ];
 
@@ -373,11 +392,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     });
 
     const ws = XLSX.utils.aoa_to_sheet([headers, ...rowsData]);
-    const phoneColIdx = permissions.canViewPhone
-      ? permissions.canViewEmail
-        ? 16
-        : 15
-      : -1;
+    const phoneColIdx = headers.indexOf('Số điện thoại');
 
     for (let r = 1; r <= rowsData.length; r++) {
       const mstRef = XLSX.utils.encode_cell({ r, c: 1 });
@@ -405,10 +420,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       { wch: 30 },
       { wch: 16 },
       { wch: 18 },
-      { wch: 22 },
-      { wch: 24 },
-      { wch: 22 },
-      { wch: 18 },
+      ...(showDkkdCols ? [{ wch: 22 }, { wch: 24 }, { wch: 22 }, { wch: 18 }] : []),
       { wch: 28 },
       ...(permissions.canViewEmail ? [{ wch: 26 }] : []),
       ...(permissions.canViewPhone ? [{ wch: 18 }] : []),
@@ -430,7 +442,11 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
   return (
     <div className="space-y-4">
       {/* Dải KPI Kho Cơ sở dữ liệu MST */}
-      <section className="grid grid-cols-2 sm:grid-cols-5 bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
+      <section
+        className={`grid grid-cols-2 ${
+          permissions.isPrimaryAdmin ? 'sm:grid-cols-5' : 'sm:grid-cols-3'
+        } bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden`}
+      >
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Tổng MST trong Kho DB</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
@@ -443,26 +459,30 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
             {kpi.active}
           </div>
         </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">
-            Cảnh báo ĐKKD (Vi phạm / Giải thể)
+        {permissions.isPrimaryAdmin && (
+          <div className="p-3.5">
+            <div className="text-[11px] font-medium text-slate-500">
+              Cảnh báo ĐKKD (Vi phạm / Giải thể)
+            </div>
+            <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
+              {kpi.dkkdRisk}
+            </div>
           </div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
-            {kpi.dkkdRisk}
-          </div>
-        </div>
+        )}
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Rủi ro cao (GDT)</div>
           <div className="mt-1 text-xl font-bold font-mono tabular-nums text-rose-700">
             {kpi.taxRisk}
           </div>
         </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Cập nhật từ Quét ĐKKD</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
-            {kpi.fromDkkd}
+        {permissions.isPrimaryAdmin && (
+          <div className="p-3.5">
+            <div className="text-[11px] font-medium text-slate-500">Cập nhật từ Quét ĐKKD</div>
+            <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
+              {kpi.fromDkkd}
+            </div>
           </div>
-        </div>
+        )}
       </section>
 
       {/* Thanh bộ lọc, thao tác hàng loạt và tiến trình */}
@@ -475,7 +495,9 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                 Kho Cơ sở dữ liệu MST (IndexedDB & Đồng bộ Cloud)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tra cứu tức thì toàn bộ MST đã tích lũy từ các đợt tra cứu hàng loạt và quét Bố cáo ĐKKD. Bấm vào MST để xem chi tiết hoặc cập nhật Email/SĐT nội bộ.
+                {permissions.isPrimaryAdmin
+                  ? 'Tra cứu tức thì toàn bộ MST đã tích lũy từ các đợt tra cứu hàng loạt và quét Bố cáo ĐKKD. Bấm vào MST để xem chi tiết hoặc cập nhật Email/SĐT nội bộ.'
+                  : 'Tra cứu tức thì toàn bộ MST đã tích lũy từ các đợt tra cứu hàng loạt. Bấm vào MST để xem chi tiết hoặc cập nhật Email/SĐT nội bộ.'}
               </p>
             </div>
 
@@ -564,15 +586,17 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
               <option value="30D">30 ngày gần đây</option>
             </select>
 
-            <label className="inline-flex items-center gap-1.5 text-xs text-red-800 font-medium px-2.5 h-8 bg-red-50/70 border border-red-200 rounded-md cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={riskOnly}
-                onChange={(e) => setRiskOnly(e.target.checked)}
-                className="rounded border-red-300 text-red-700"
-              />
-              Chỉ hiện cảnh báo Vi phạm / Giải thể
-            </label>
+            {permissions.isPrimaryAdmin && (
+              <label className="inline-flex items-center gap-1.5 text-xs text-red-800 font-medium px-2.5 h-8 bg-red-50/70 border border-red-200 rounded-md cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={riskOnly}
+                  onChange={(e) => setRiskOnly(e.target.checked)}
+                  className="rounded border-red-300 text-red-700"
+                />
+                Chỉ hiện cảnh báo Vi phạm / Giải thể
+              </label>
+            )}
 
             <select
               value={pageSize}
@@ -702,7 +726,9 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               {records.length === 0
-                ? 'Khi bạn tra cứu MST hàng loạt hoặc chạy Quét Bố cáo ĐKKD, mọi doanh nghiệp sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
+                ? permissions.isPrimaryAdmin
+                  ? 'Khi bạn tra cứu MST hàng loạt hoặc chạy Quét Bố cáo ĐKKD, mọi doanh nghiệp sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
+                  : 'Khi bạn tra cứu MST hàng loạt, mọi doanh nghiệp sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
                 : 'Thử xóa từ khóa tìm kiếm hoặc điều chỉnh bộ lọc tình trạng thuế / tỉnh thành.'}
             </p>
           </div>
@@ -726,7 +752,9 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                     <th className="px-3 py-2.5 min-w-[165px]">Email & SĐT</th>
                     <th className="px-3 py-2.5 min-w-[200px]">Địa chỉ & Cơ quan thuế</th>
                     <th className="px-3 py-2.5 min-w-[155px]">Tình trạng thuế GDT</th>
-                    <th className="px-3 py-2.5 min-w-[170px]">Nguồn & Bố cáo ĐKKD</th>
+                    <th className="px-3 py-2.5 min-w-[170px]">
+                      {permissions.isPrimaryAdmin ? 'Nguồn & Bố cáo ĐKKD' : 'Nguồn dữ liệu'}
+                    </th>
                     <th className="px-3 py-2.5 min-w-[160px]">Ghi chú nội bộ</th>
                     <th className="px-3 py-2.5 whitespace-nowrap text-right">Cập nhật</th>
                   </tr>
@@ -742,7 +770,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                       <tr
                         key={r.mst}
                         className={`align-top transition-colors ${
-                          r.dkkdRiskFlag
+                          permissions.isPrimaryAdmin && r.dkkdRiskFlag
                             ? 'bg-red-50/35 hover:bg-red-50/60'
                             : 'bg-white hover:bg-slate-50/80'
                         }`}
@@ -878,14 +906,16 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                           <div className="flex items-center gap-1.5 text-[11px]">
                             <span
                               className={`font-semibold ${
-                                r.updatedSource === 'DKKD_SCAN'
+                                permissions.isPrimaryAdmin && r.updatedSource === 'DKKD_SCAN'
                                   ? 'text-blue-700'
                                   : 'text-slate-600'
                               }`}
                             >
-                              {r.updatedSource === 'DKKD_SCAN' ? 'Quét ĐKKD' : r.source}
+                              {permissions.isPrimaryAdmin && r.updatedSource === 'DKKD_SCAN'
+                                ? 'Quét ĐKKD'
+                                : r.source}
                             </span>
-                            {r.dkkdDetailUrl && (
+                            {permissions.isPrimaryAdmin && r.dkkdDetailUrl && (
                               <a
                                 href={r.dkkdDetailUrl}
                                 target="_blank"
@@ -897,7 +927,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                               </a>
                             )}
                           </div>
-                          {r.dkkdTab && (
+                          {permissions.isPrimaryAdmin && r.dkkdTab && (
                             <div
                               className={`text-[11px] font-medium ${
                                 r.dkkdRiskFlag ? 'text-red-700' : 'text-slate-700'
@@ -910,7 +940,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                               {r.dkkdLoaiThongBao ? ` · ${r.dkkdLoaiThongBao}` : ''}
                             </div>
                           )}
-                          {r.dkkdThoiGianPhatSinh && (
+                          {permissions.isPrimaryAdmin && r.dkkdThoiGianPhatSinh && (
                             <div className="text-[10px] font-mono text-slate-400">
                               {r.dkkdThoiGianPhatSinh}
                             </div>

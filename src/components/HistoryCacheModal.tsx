@@ -44,7 +44,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
   onClose,
   onRestoreSession,
 }) => {
-  const { user, signingIn, signInWithGoogle } = useFirebaseAuth();
+  const { user, signingIn, signInWithGoogle, permissions } = useFirebaseAuth();
   const [activeTab, setActiveTab] = useState<'sessions' | 'cache'>('sessions');
   const [sessions, setSessions] = useState<LookupSessionRecord[]>([]);
   const [cloudSessions, setCloudSessions] = useState<CloudSessionSummary[]>([]);
@@ -495,7 +495,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Thống kê kho cache & dữ liệu ĐKKD */}
+              {/* Thống kê kho cache */}
               <div className="grid grid-cols-2 sm:grid-cols-3 border border-slate-200 rounded-lg divide-x divide-y divide-slate-200 overflow-hidden">
                 <div className="p-3.5 bg-white">
                   <div className="text-[11px] text-slate-500">Tổng MST trong DB</div>
@@ -515,28 +515,32 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                     {cacheStats.vietqrOnly + cacheStats.demoCount}
                   </div>
                 </div>
-                <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Bố cáo ĐKKD đã quét</div>
-                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
-                    {cacheStats.dkkdAnnouncementsCount}
-                  </div>
-                </div>
-                <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Cảnh báo Vi phạm / Giải thể</div>
-                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
-                    {cacheStats.dkkdRiskFlagCount}
-                  </div>
-                </div>
-                <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Nhật ký đợt quét ĐKKD</div>
-                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-700">
-                    {cacheStats.dkkdScanLogsCount}
-                  </div>
-                </div>
+                {permissions.isPrimaryAdmin && (
+                  <>
+                    <div className="p-3.5 bg-white">
+                      <div className="text-[11px] text-slate-500">Bố cáo ĐKKD đã quét</div>
+                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
+                        {cacheStats.dkkdAnnouncementsCount}
+                      </div>
+                    </div>
+                    <div className="p-3.5 bg-white">
+                      <div className="text-[11px] text-slate-500">Cảnh báo Vi phạm / Giải thể</div>
+                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
+                        {cacheStats.dkkdRiskFlagCount}
+                      </div>
+                    </div>
+                    <div className="p-3.5 bg-white">
+                      <div className="text-[11px] text-slate-500">Nhật ký đợt quét ĐKKD</div>
+                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-700">
+                        {cacheStats.dkkdScanLogsCount}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                Kho dữ liệu lưu trực tiếp trong trình duyệt (IndexedDB) gồm cả <strong>Kho DB MST</strong>, <strong>Nhật ký Bố cáo ĐKKD</strong> và <strong>Lịch sử đợt quét</strong>. File sao lưu <span className="font-mono">.json</span> hỗ trợ xuất/nhập trọn bộ 3 bảng để chuyển máy tính an toàn (tương thích ngược file sao lưu cũ).
+                Kho dữ liệu lưu trực tiếp trong trình duyệt (IndexedDB) giúp tra cứu lại tức thì ngay cả khi ngoại tuyến. Bạn có thể xuất/nhập file sao lưu <span className="font-mono">.json</span> để chuyển dữ liệu sang máy tính khác an toàn.
               </p>
 
               {/* Thao tác Sao lưu / Phục hồi / Xóa */}
@@ -555,7 +559,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   className="px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Xuất sao lưu 3 bảng (.json)
+                  Xuất sao lưu (.json)
                 </button>
                 <button
                   type="button"
