@@ -5,7 +5,6 @@ import type {
   TaxLookupResult,
   WorkerHealthResponse,
 } from '../types';
-import { lookupDemoTaxResult } from '../data/demoData';
 import {
   ocrEmailFromDataUrl,
   ocrPhoneFromDataUrl,
@@ -19,7 +18,6 @@ const SETTINGS_STORAGE_KEY = 'tracuums_pro_settings_v1';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   workerUrl: '',
-  demoMode: true, // Bật sẵn dữ liệu mẫu lúc mới mở; tắt Demo sẽ tra trực tiếp đa nguồn (VietQR + Esgoo) không cần Worker
   provider: 'hybrid',
   captchaSolverMode: 'local_first', // Ưu tiên giải cục bộ 2 tầng, dự phòng Worker AI nếu có
   cacheDays: 7,
@@ -39,16 +37,14 @@ export function loadAppSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) {
-      const envUrl = getEnvApiBaseUrl();
-      return {
-        ...DEFAULT_SETTINGS,
-        demoMode: !envUrl,
-      };
+      return { ...DEFAULT_SETTINGS };
     }
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const parsed = JSON.parse(raw) as Partial<AppSettings> & { demoMode?: unknown };
+    const { demoMode: _legacyDemo, ...rest } = parsed;
+    void _legacyDemo;
     return {
       ...DEFAULT_SETTINGS,
-      ...parsed,
+      ...rest,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -578,7 +574,6 @@ async function fetchDirectMultiSourceCascade(params: {
 
 /**
  * Gọi tra cứu 1 Mã số thuế theo chiến lược Đa nguồn Chống 429:
- * - Chế độ Demo: dùng kho dữ liệu mẫu cục bộ.
  * - Chế độ `vietqr` (Nhanh trực tiếp): VietQR Direct -> tự dự phòng Esgoo Direct (không cần Worker, không CAPTCHA).
  * - Chế độ `hybrid` (Kết hợp khuyên dùng): ưu tiên Đa nguồn trực tiếp (VietQR + Esgoo có trạng thái Cục Thuế, không CAPTCHA, không bị 429) -> chỉ gọi GDT Worker khi cả hai chưa có dữ liệu (VD: CCCD cá nhân chưa đăng ký HKD) và đã gắn Worker.
  * - Chế độ `gdt` (Thuần GDT): gọi trực tiếp cổng tracuunnt.gdt.gov.vn qua Worker + tự dự phòng sang VietQR/Esgoo trực tiếp nếu GDT chặn IP / HTTP 429.
@@ -591,12 +586,6 @@ export async function fetchTaxLookup(params: {
   signal?: AbortSignal;
 }): Promise<TaxLookupResult> {
   const { mst, provider, entityType, settings, signal } = params;
-
-  // Chế độ Demo cục bộ
-  if (settings.demoMode) {
-    await sleepWithAbort(140, signal);
-    return lookupDemoTaxResult(mst, provider, entityType);
-  }
 
   const { baseUrl } = resolveWorkerBaseUrl(settings);
   const hasExplicitWorker = Boolean(baseUrl);

@@ -181,4 +181,40 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
     auth: { uid: 'user_2', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Unauthenticated Write to Public MST Directory',
+    path: '/publicMstDirectory/0313091206',
+    operation: 'create',
+    auth: null,
+    payload: {
+      mst: '0313091206',
+      source: 'GDT',
+      found: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Demo Source / PII Shadow Field Injection into Public MST Directory',
+    path: '/publicMstDirectory/0313091206',
+    operation: 'create',
+    auth: { uid: 'user_1', email_verified: true },
+    payload: {
+      mst: '0313091206',
+      source: 'DEMO',
+      found: true,
+      email: 'leak@company.vn',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Non-Admin Delete on Public MST Directory',
+    path: '/publicMstDirectory/0313091206',
+    operation: 'delete',
+    auth: { uid: 'user_2', email_verified: true },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
+

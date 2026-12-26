@@ -23,7 +23,6 @@ import {
   RotateCw,
   Search,
   ShieldAlert,
-  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -101,6 +100,8 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     canUseDkkd,
     config,
     updateConfig,
+    dkkdSessionCookie,
+    setDkkdSessionCookie,
     records,
     scanLogs,
     loadingRecords,
@@ -113,7 +114,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     singlePdfBusyId,
     countdownSec,
     startWorkerScan,
-    runSampleScan,
     runSyncPipeline,
     stopAll,
     pauseSync,
@@ -124,6 +124,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
   } = scanner;
 
   const [confirmClearLog, setConfirmClearLog] = useState<boolean>(false);
+  const [cookieBoxOpen, setCookieBoxOpen] = useState<boolean>(false);
 
   // Chế độ Dự phòng (Copy/Paste + Bookmarklet + Kéo-thả hàng loạt file PDF)
   const [fallbackOpen, setFallbackOpen] = useState<boolean>(false);
@@ -642,6 +643,81 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           </div>
         </div>
 
+        {/* Ô Cookie phiên ĐKKD tùy chọn để mở khóa Trang 2-5 & tải PDF trực tiếp */}
+        {(config.pagesPerTab > 1 || dkkdSessionCookie || cookieBoxOpen) && (
+          <div className="p-3 rounded-md border border-slate-200 bg-slate-50/80 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-slate-800 font-semibold">
+                <Lock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                <span>
+                  Phiên đăng nhập ĐKKD (mở khóa Trang 2–{Math.max(config.pagesPerTab, 5)} &amp; tải PDF)
+                </span>
+                {dkkdSessionCookie ? (
+                  <span className="text-[11px] font-medium text-emerald-700">
+                    · Đã gắn Cookie phiên
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-normal text-amber-700">
+                    · Chưa có Cookie (cổng ĐKKD chỉ mở Trang 1 khi chưa đăng nhập)
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {dkkdSessionCookie && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setDkkdSessionCookie('');
+                      onNotify('info', 'Đã xóa Cookie phiên ĐKKD khỏi trình duyệt.');
+                    }}
+                    className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Xóa Cookie
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCookieBoxOpen((v) => !v)}
+                  className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                >
+                  {cookieBoxOpen ? 'Thu gọn' : dkkdSessionCookie ? 'Đổi Cookie' : 'Nhập Cookie / Cách quét Trang 2–5'}
+                </button>
+              </div>
+            </div>
+
+            {(cookieBoxOpen || (config.pagesPerTab > 1 && !dkkdSessionCookie)) && (
+              <div className="space-y-2 pt-1 border-t border-slate-200/80">
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Cổng <span className="font-mono text-slate-800">bocaodientu.dkkd.gov.vn</span> bắt buộc đăng nhập tài khoản VNeID/ĐKKD mới cho chuyển sang <strong>Trang 2 trở đi</strong>. Bạn có 2 cách:
+                  <br />
+                  <strong>Cách 1 (Auto qua Worker):</strong> Đăng nhập ĐKKD trên trình duyệt → nhấn <span className="font-mono">F12</span> → tab <em>Network</em> → bấm <span className="font-mono">DefaultAnnouncements.aspx</span> → copy dòng <em>Cookie</em> trong <em>Request Headers</em> dán vào ô dưới (chỉ lưu tạm trong tab này, không lưu lên máy chủ).
+                  <br />
+                  <strong>Cách 2 (Nhanh 1 bấm không cần F12):</strong> Dùng{' '}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyBookmarklet()}
+                    className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Bookmarklet Quét Tự Động 1–5 trang
+                  </button>{' '}
+                  ngay trên tab ĐKKD đã đăng nhập rồi dán JSON vào nút <em>Dự phòng</em>.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="password"
+                    value={dkkdSessionCookie}
+                    disabled={isBusy}
+                    onChange={(e) => setDkkdSessionCookie(e.target.value)}
+                    placeholder="Dán chuỗi Cookie từ bocaodientu.dkkd.gov.vn (VD: ASP.NET_SessionId=...; .ASPXAUTH=...)"
+                    className="flex-1 h-9 px-2.5 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 3 tùy chọn đồng bộ thông minh */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 text-xs text-slate-700">
           <label className="flex items-start gap-2 cursor-pointer">
@@ -696,15 +772,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               >
                 <Play className="w-3.5 h-3.5" />
                 Bắt đầu Quét & Cập nhật DB ({config.selectedTabs.length} TAB)
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void runSampleScan()}
-                className="px-3.5 py-2 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Quét mẫu thử nghiệm
               </button>
 
               <button
@@ -818,6 +885,16 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {workerErrorBanner.code === 'DKKD_LOGIN_REQUIRED' && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyBookmarklet()}
+                  className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded-md whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {bookmarkletCopied ? 'Đã sao chép Bookmarklet!' : 'Sao chép Bookmarklet Quét 1–5 trang'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -827,13 +904,6 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap cursor-pointer"
               >
                 Mở Chế độ Dự phòng
-              </button>
-              <button
-                type="button"
-                onClick={() => void runSampleScan()}
-                className="px-3 py-1.5 text-xs font-semibold text-blue-800 bg-white border border-blue-300 hover:bg-blue-50 rounded-md whitespace-nowrap cursor-pointer"
-              >
-                Chạy Quét mẫu
               </button>
               <button
                 type="button"
@@ -911,9 +981,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
                 <div className="lg:col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 bg-slate-50 border border-slate-200 rounded-md text-xs">
                   <div className="text-slate-600">
-                    <strong className="text-slate-800">Mẹo gom nhanh 1 bấm trên trình duyệt:</strong>{' '}
-                    Sao chép Bookmarklet, lưu thành dấu trang rồi bấm khi đang mở{' '}
-                    <span className="font-mono text-slate-800">bocaodientu.dkkd.gov.vn</span>.
+                    <strong className="text-slate-800">Mẹo quét Auto Trang 1 → 5 ngay trên trình duyệt:</strong>{' '}
+                    Sao chép Bookmarklet, lưu làm dấu trang rồi bấm khi đang mở{' '}
+                    <span className="font-mono text-slate-800">bocaodientu.dkkd.gov.vn</span> (đã đăng nhập) — tự chuyển liên tiếp các trang và gom JSON.
                   </div>
                   <button
                     type="button"
@@ -921,7 +991,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                     className="px-3 py-1.5 text-xs font-semibold text-blue-700 bg-white border border-blue-300 hover:bg-blue-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    {bookmarkletCopied ? 'Đã sao chép mã!' : 'Sao chép mã quét nhanh (Bookmarklet)'}
+                    {bookmarkletCopied ? 'Đã sao chép mã!' : 'Sao chép Bookmarklet Quét Auto 1–5 trang'}
                   </button>
                 </div>
               </div>
@@ -1348,7 +1418,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
             </div>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
               {records.length === 0
-                ? 'Chọn các TAB bên trên rồi bấm "Bắt đầu Quét & Cập nhật DB", bấm "Quét mẫu thử nghiệm", hoặc mở chế độ Dự phòng (Copy/Paste / Kéo-thả PDF).'
+                ? 'Chọn các TAB bên trên rồi bấm "Bắt đầu Quét & Cập nhật DB", hoặc mở chế độ Dự phòng (Copy/Paste / Kéo-thả PDF).'
                 : 'Thử xóa từ khóa tìm kiếm hoặc chọn lại TAB nguồn / Trạng thái DB.'}
             </p>
           </div>

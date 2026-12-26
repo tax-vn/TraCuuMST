@@ -28,13 +28,20 @@ import {
   type LookupProgress,
   type RiskLevel,
 } from '../types';
-import type { MstCacheRecord } from '../services/db';
+import { saveCachedResult, type MstCacheRecord } from '../services/db';
 import {
   deleteMstCacheRecords,
   listAllMstCacheRecords,
   updateMstCacheNote,
 } from '../services/dkkdRepository';
+import {
+  getPublicMstRecord,
+  pullPublicMstDirectory,
+  saveCloudCachedMst,
+} from '../services/cloudSyncService';
+import { fetchTaxLookup } from '../services/taxApiClient';
 import { LookupQueueEngine } from '../services/lookupQueue';
+import { validateAndNormalizeMst } from '../utils/mstValidator';
 import {
   getMaskedEmailPlaceholder,
   getMaskedPhonePlaceholder,
@@ -125,13 +132,36 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
   const queueRef = useRef<LookupQueueEngine>(new LookupQueueEngine());
   const [progress, setProgress] = useState<LookupProgress>(INITIAL_PROGRESS);
 
+  // Tìm trực tiếp 1 MST từ Kho DB đám mây / API thật nếu chưa có trong trang cục bộ
+  const [directSearching, setDirectSearching] = useState<boolean>(false);
+
   const loadRecords = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listAllMstCacheRecords();
-      setRecords(list);
+      const localList = await listAllMstCacheRecords();
+      setRecords(localList);
+
+      // Tự động hợp nhất thêm dữ liệu thật từ Kho DB MST dùng chung (/publicMstDirectory — không cần đăng nhập)
+      const publicEntries = await pullPublicMstDirectory(100);
+      if (publicEntries.length > 0) {
+        const localMap = new Map(localList.map((rec) => [rec.mst, rec]));
+        let mergedAny = false;
+        for (const entry of publicEntries) {
+          const existing = localMap.get(entry.mst);
+          const existingTs = existing ? new Date(existing.fetchedAt || 0).getTime() : 0;
+          const publicTs = new Date(entry.result.fetchedAt || 0).getTime() || entry.cachedAt;
+          if (!existing || publicTs > existingTs) {
+            await saveCachedResult(entry.mst, entry.result).catch(() => {});
+            mergedAny = true;
+          }
+        }
+        if (mergedAny) {
+          const refreshed = await listAllMstCacheRecords();
+          setRecords(refreshed);
+        }
+      }
     } catch {
-      onNotify('err', 'Không thể đọc Kho Cơ sở dữ liệu MST từ IndexedDB.');
+      onNotify('err', 'Không thể đọc Kho Cơ sở dữ liệu MST.');
     } finally {
       setLoading(false);
     }
@@ -140,6 +170,52 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
   useEffect(() => {
     void loadRecords();
   }, [loadRecords, refreshToken]);
+
+  const handleDirectLookupFromSearch = async () => {
+    const raw = searchQuery.trim();
+    if (!raw || directSearching) return;
+    const v = validateAndNormalizeMst(raw, settings.suggestLeadingZero);
+    if (!v.canLookup || !v.mstChuan) {
+      onNotify('err', v.message || 'Chuỗi nhập chưa đúng định dạng MST 10/13 số hoặc CCCD 12 số.');
+      return;
+    }
+
+    setDirectSearching(true);
+    try {
+      // 1. Thử tìm ngay trên Kho DB MST dùng chung trên đám mây (không cần đăng nhập)
+      let res = await getPublicMstRecord(v.mstChuan, settings.provider, 30);
+      // 2. Nếu Kho đám mây chưa có -> tra trực tiếp API thật (VietQR + Esgoo / Worker GDT)
+      if (!res) {
+        res = await fetchTaxLookup({
+          mst: v.mstChuan,
+          provider: settings.provider,
+          entityType: v.entityType,
+          settings,
+        });
+      }
+
+      if (res && res.ok) {
+        await saveCachedResult(v.mstChuan, res).catch(() => {});
+        if (userId) {
+          void saveCloudCachedMst(userId, v.mstChuan, res).catch(() => {});
+        }
+        const refreshed = await listAllMstCacheRecords();
+        setRecords(refreshed);
+        if (res.found) {
+          onNotify('ok', `Đã tìm thấy thông tin thật cho MST ${v.mstChuan} và cập nhật vào Kho DB.`);
+        } else {
+          onNotify('info', `Không tìm thấy thông tin đăng ký cho MST ${v.mstChuan} trên cổng dữ liệu thuế.`);
+        }
+      }
+    } catch (err) {
+      onNotify(
+        'err',
+        err instanceof Error ? err.message : 'Không thể tra cứu MST này. Vui lòng thử lại.',
+      );
+    } finally {
+      setDirectSearching(false);
+    }
+  };
 
   // Nạp danh bạ Email & SĐT bảo mật cho các MST trong Kho DB
   useEffect(() => {
@@ -728,9 +804,26 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
               {records.length === 0
                 ? permissions.isPrimaryAdmin
                   ? 'Khi bạn tra cứu MST hàng loạt hoặc chạy Quét Bố cáo ĐKKD, mọi doanh nghiệp sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
-                  : 'Khi bạn tra cứu MST hàng loạt, mọi doanh nghiệp sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
-                : 'Thử xóa từ khóa tìm kiếm hoặc điều chỉnh bộ lọc tình trạng thuế / tỉnh thành.'}
+                  : 'Khi bạn tra cứu MST, mọi doanh nghiệp thật sẽ tự động được chuẩn hóa và lưu tập trung tại đây.'
+                : 'Thử xóa từ khóa tìm kiếm, điều chỉnh bộ lọc hoặc tra cứu trực tiếp mã số thuế này.'}
             </p>
+            {searchQuery.trim() && /^[0-9\-\s]{9,15}$/.test(searchQuery.trim()) && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  disabled={directSearching}
+                  onClick={() => void handleDirectLookupFromSearch()}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {directSearching ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  Tra cứu dữ liệu thật cho MST &ldquo;{searchQuery.trim()}&rdquo;
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <>

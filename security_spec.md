@@ -23,3 +23,7 @@
 10. **Terminal State Bypass**: User `u1` attempts to update `/users/u1/sessions/s1` after `existing().status == 'archived'` -> `PERMISSION_DENIED`.
 11. **Session Row Cross-Session Injection**: User `u1` creates `/users/u1/sessions/s1/rows/r1` with `sessionId: "s2"` (mismatched with path `s1`) -> `PERMISSION_DENIED`.
 12. **Unscoped List Scraping**: User `u2` attempts `list` on `/users/u1/sessions` or `/users/u1/mstCache` -> `PERMISSION_DENIED`.
+13. **Public Directory Unauthenticated Write**: Anonymous guest attempts `create` or `update` on `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED`.
+14. **Public Directory Fake/Demo Source Injection**: Verified user attempts to write `source: "DEMO"` or inject private `email`/`phone` into `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED`.
+15. **Public Directory Non-Admin Delete**: Verified non-admin user attempts `delete` on `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED` (delete restricted strictly to primary admin `thongbao.khaithue@gmail.com`).
+

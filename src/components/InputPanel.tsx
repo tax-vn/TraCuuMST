@@ -4,7 +4,6 @@ import {
   ClipboardPaste,
   Search,
   Upload,
-  Sparkles,
   Loader2,
   AlertCircle,
   CheckCircle2,
@@ -19,7 +18,6 @@ interface InputPanelProps {
   onChangeProvider: (provider: ProviderMode) => void;
   onFileSelected: (file: File) => void;
   onPasteSubmit: (rawText: string) => void;
-  onLoadSampleData: () => void;
   onQuickLookup: (mstInput: string) => Promise<void>;
   quickLookupLoading: boolean;
   quickLookupError: string;
@@ -38,7 +36,6 @@ export const InputPanel: React.FC<InputPanelProps> = ({
   onChangeProvider,
   onFileSelected,
   onPasteSubmit,
-  onLoadSampleData,
   onQuickLookup,
   quickLookupLoading,
   quickLookupError,
@@ -188,16 +185,6 @@ export const InputPanel: React.FC<InputPanelProps> = ({
                 Dán danh sách MST
               </button>
             </div>
-
-            <button
-              type="button"
-              onClick={onLoadSampleData}
-              disabled={disabled}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-50 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-              Tải dữ liệu mẫu
-            </button>
 
             {canRemapColumns && onOpenMapper && (
               <button

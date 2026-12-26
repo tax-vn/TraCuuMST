@@ -55,7 +55,6 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
     total: 0,
     gdtOrHybrid: 0,
     vietqrOnly: 0,
-    demoCount: 0,
     dkkdAnnouncementsCount: 0,
     dkkdScanLogsCount: 0,
     dkkdRiskFlagCount: 0,
@@ -510,9 +509,9 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   </div>
                 </div>
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Chỉ VietQR / Demo</div>
+                  <div className="text-[11px] text-slate-500">Chỉ VietQR</div>
                   <div className="mt-1 text-xl font-bold font-mono tabular-nums text-sky-700">
-                    {cacheStats.vietqrOnly + cacheStats.demoCount}
+                    {cacheStats.vietqrOnly}
                   </div>
                 </div>
                 {permissions.isPrimaryAdmin && (

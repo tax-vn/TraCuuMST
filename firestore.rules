@@ -143,7 +143,7 @@ service cloud.firestore {
         && data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 20
         && data.mst.matches('^[0-9\\-]+$')
         && data.source is string && data.source.size() <= 16
-        && data.source in ['GDT', 'HYBRID', 'VIETQR', 'DEMO']
+        && data.source in ['GDT', 'HYBRID', 'VIETQR']
         && data.found is bool
         && data.tenChinhThuc is string && data.tenChinhThuc.size() <= 300
         && data.tenQuocTe is string && data.tenQuocTe.size() <= 300
@@ -161,6 +161,49 @@ service cloud.firestore {
         && data.fetchedAt is string && data.fetchedAt.size() <= 40
         && data.warning is string && data.warning.size() <= 500
         && data.cachedAt is number && data.cachedAt > 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicMstRecord(data, mstId) {
+      return data.keys().hasAll([
+          'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
+          'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy',
+          'loaiHinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
+          'fetchedAt', 'warning', 'cachedAt', 'updatedByUid', 'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
+          'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy',
+          'loaiHinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
+          'fetchedAt', 'warning', 'cachedAt', 'updatedByUid', 'createdAt',
+          'updatedAt'
+        ])
+        && isValidMstId(data.mst)
+        && data.mst == mstId
+        && data.source is string && data.source.size() <= 16
+        && data.source in ['GDT', 'HYBRID', 'VIETQR']
+        && data.found is bool
+        && data.found == true
+        && data.tenChinhThuc is string && data.tenChinhThuc.size() <= 300
+        && data.tenQuocTe is string && data.tenQuocTe.size() <= 300
+        && data.tenVietTat is string && data.tenVietTat.size() <= 150
+        && data.diaChi is string && data.diaChi.size() <= 500
+        && data.nguoiDaiDien is string && data.nguoiDaiDien.size() <= 150
+        && data.coQuanThue is string && data.coQuanThue.size() <= 200
+        && data.ngayDangKy is string && data.ngayDangKy.size() <= 40
+        && data.loaiHinh is string && data.loaiHinh.size() <= 120
+        && data.ngayThayDoiThongTin is string && data.ngayThayDoiThongTin.size() <= 40
+        && data.tinhTrangGoc is string && data.tinhTrangGoc.size() <= 300
+        && data.mucDoRuiRo is string && data.mucDoRuiRo.size() <= 24
+        && data.mucDoRuiRo in ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY']
+        && data.fetchedAt is string && data.fetchedAt.size() <= 40
+        && data.warning is string && data.warning.size() <= 500
+        && data.cachedAt is number && data.cachedAt > 0
+        && data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128
+        && data.updatedByUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.updatedByUid == request.auth.uid
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -574,6 +617,38 @@ service cloud.firestore {
 
       allow delete: if isValidMstId(mstId)
         && (isPrimaryAdmin() || (hasMemberPerm('canEditContact') && hasMemberPerm('canViewPhone')));
+    }
+
+    /* ========================================================================
+     * COLLECTION 9: /publicMstDirectory/{mstId}
+     * Shared public official Vietnamese tax/business directory readable by
+     * unauthenticated guests and signed-in users (strictly zero private PII).
+     * ====================================================================== */
+
+    match /publicMstDirectory/{mstId} {
+      allow get: if isValidMstId(mstId);
+      allow list: if existing().found == true;
+
+      allow create: if isVerifiedUser()
+        && isValidMstId(mstId)
+        && isValidPublicMstRecord(incoming(), mstId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidMstId(mstId)
+        && isValidPublicMstRecord(incoming(), mstId)
+        && incoming().mst == existing().mst
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'source', 'found', 'tenChinhThuc', 'tenQuocTe', 'tenVietTat',
+          'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy', 'loaiHinh',
+          'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
+          'fetchedAt', 'warning', 'cachedAt', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if isPrimaryAdmin() && isValidMstId(mstId);
     }
   }
 }

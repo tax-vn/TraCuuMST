@@ -36,62 +36,122 @@ export interface DkkdWorkerScanResponse {
   ok: boolean;
   tab: DkkdTabId;
   page: number;
+  pagesScanned?: number[];
+  requestedPages?: number;
   totalFound: number;
   hasNextPage: boolean;
+  loginRequiredForPagination?: boolean;
   items: DkkdAnnouncementRaw[];
   scannedAt?: string;
-  code?: 'DKKD_BLOCKED' | 'DKKD_TIMEOUT' | 'DKKD_PARSE_ERROR' | 'WORKER_MISSING' | 'WORKER_OUTDATED';
+  code?:
+    | 'DKKD_BLOCKED'
+    | 'DKKD_TIMEOUT'
+    | 'DKKD_PARSE_ERROR'
+    | 'DKKD_LOGIN_REQUIRED'
+    | 'WORKER_MISSING'
+    | 'WORKER_OUTDATED';
+  warning?: string;
   error?: string;
 }
 
 /**
- * Gọi Cloudflare Worker endpoint GET /api/dkkd-scan?tab=...&page=...
+ * Gọi Cloudflare Worker endpoint /api/dkkd-scan.
+ * - Khi quét nhiều trang (toPage > fromPage) hoặc có Cookie phiên ĐKKD: ưu tiên POST giữ nguyên 1 phiên ASP.NET (tự fallback về GET nếu Worker cũ).
  */
 export async function fetchDkkdTabFromWorker(params: {
   settings: AppSettings;
   tab: DkkdTabId;
   page: number;
+  fromPage?: number;
+  toPage?: number;
+  dkkdCookie?: string;
   signal?: AbortSignal;
 }): Promise<DkkdWorkerScanResponse> {
   const { baseUrl } = resolveWorkerBaseUrl(params.settings);
+  const fromPage = Math.max(1, params.fromPage ?? params.page ?? 1);
+  const toPage = Math.max(fromPage, params.toPage ?? params.page ?? fromPage);
+  const cleanCookie = (params.dkkdCookie || '').trim();
+
   if (!baseUrl) {
     return {
       ok: false,
       tab: params.tab,
-      page: params.page,
+      page: fromPage,
       totalFound: 0,
       hasNextPage: false,
       items: [],
       code: 'WORKER_MISSING',
       error:
-        'Chưa cấu hình URL Cloudflare Worker trong Cài đặt Worker. Bạn có thể dán URL Worker hoặc dùng chế độ Dự phòng (Copy/Paste / Kéo-thả PDF) hoặc Quét mẫu.',
+        'Chưa cấu hình URL Cloudflare Worker trong Cài đặt Worker. Bạn có thể dán URL Worker hoặc dùng chế độ Dự phòng (Copy/Paste / Bookmarklet / Kéo-thả PDF).',
     };
   }
 
-  const endpoint = `${baseUrl}/api/dkkd-scan?tab=${encodeURIComponent(params.tab)}&page=${encodeURIComponent(String(params.page))}`;
-  const controller = new AbortController();
-  const onParentAbort = () => controller.abort();
-  params.signal?.addEventListener('abort', onParentAbort);
-  const timer = setTimeout(() => controller.abort(), 14000);
+  const usePost = toPage > fromPage || Boolean(cleanCookie);
+  const timeoutMs = Math.min(35000, 14000 + (toPage - fromPage) * 5000);
+
+  const runRequest = async (method: 'GET' | 'POST'): Promise<Response> => {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    params.signal?.addEventListener('abort', onParentAbort);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      if (method === 'POST') {
+        return await fetch(`${baseUrl}/api/dkkd-scan`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            tab: params.tab,
+            page: fromPage,
+            fromPage,
+            toPage,
+            ...(cleanCookie ? { dkkdCookie: cleanCookie } : {}),
+          }),
+          signal: controller.signal,
+        });
+      }
+
+      const qs = new URLSearchParams({
+        tab: params.tab,
+        page: String(fromPage),
+      });
+      if (toPage > fromPage) {
+        qs.set('fromPage', String(fromPage));
+        qs.set('toPage', String(toPage));
+      }
+      return await fetch(`${baseUrl}/api/dkkd-scan?${qs.toString()}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+      params.signal?.removeEventListener('abort', onParentAbort);
+    }
+  };
 
   try {
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
+    let res = await runRequest(usePost ? 'POST' : 'GET');
+
+    // Tương thích ngược với Cloudflare Worker phiên bản cũ chỉ mở GET /api/dkkd-scan
+    if (usePost && (res.status === 404 || res.status === 405)) {
+      res = await runRequest('GET');
+    }
 
     if (res.status === 404) {
       return {
         ok: false,
         tab: params.tab,
-        page: params.page,
+        page: fromPage,
         totalFound: 0,
         hasNextPage: false,
         items: [],
         code: 'WORKER_OUTDATED',
         error:
-          'Cloudflare Worker hiện tại chưa có route /api/dkkd-scan. Hãy copy lại mã cloudflare-worker/worker.js mới nhất và bấm Deploy trên Cloudflare, hoặc dùng chế độ Dự phòng / Quét mẫu.',
+          'Cloudflare Worker hiện tại chưa có route /api/dkkd-scan. Hãy copy lại mã cloudflare-worker/worker.js mới nhất và bấm Deploy trên Cloudflare, hoặc dùng chế độ Dự phòng.',
       };
     }
 
@@ -100,7 +160,7 @@ export async function fetchDkkdTabFromWorker(params: {
       return {
         ok: false,
         tab: params.tab,
-        page: params.page,
+        page: fromPage,
         totalFound: 0,
         hasNextPage: false,
         items: [],
@@ -114,9 +174,11 @@ export async function fetchDkkdTabFromWorker(params: {
       return {
         ok: false,
         tab: params.tab,
-        page: params.page,
+        page: fromPage,
+        pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : [],
         totalFound: 0,
         hasNextPage: false,
+        loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
         items: [],
         code: data.code || 'DKKD_BLOCKED',
         error: data.error || `Không quét được TAB ${DKKD_TAB_MAP[params.tab].label}.`,
@@ -127,16 +189,21 @@ export async function fetchDkkdTabFromWorker(params: {
       ? data.items.map((item) => ({
           ...item,
           tabId: item.tabId || params.tab,
-          pageNumber: params.page,
+          pageNumber: item.pageNumber || fromPage,
         }))
       : [];
 
     return {
       ok: true,
       tab: params.tab,
-      page: params.page,
+      page: typeof data.page === 'number' ? data.page : fromPage,
+      pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : undefined,
+      requestedPages: typeof data.requestedPages === 'number' ? data.requestedPages : undefined,
       totalFound: items.length,
       hasNextPage: Boolean(data.hasNextPage),
+      loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
+      code: data.code,
+      warning: data.warning,
       items,
       scannedAt: data.scannedAt || new Date().toISOString(),
     };
@@ -145,7 +212,7 @@ export async function fetchDkkdTabFromWorker(params: {
     return {
       ok: false,
       tab: params.tab,
-      page: params.page,
+      page: fromPage,
       totalFound: 0,
       hasNextPage: false,
       items: [],
@@ -154,9 +221,6 @@ export async function fetchDkkdTabFromWorker(params: {
         ? 'Quá thời gian chờ phản hồi từ cổng Bố cáo ĐKKD.'
         : 'Lỗi mạng hoặc CORS khi gọi Worker /api/dkkd-scan.',
     };
-  } finally {
-    clearTimeout(timer);
-    params.signal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -169,6 +233,7 @@ export async function fetchAndParseAnnouncementPdf(params: {
     DkkdAnnouncementRecord,
     'tabId' | 'detailUrl' | 'pageNumber' | 'pdfPostbackTarget' | 'pdfPostbackArg' | 'pdfInputName'
   >;
+  dkkdCookie?: string;
   signal?: AbortSignal;
 }): Promise<DkkdPdfExtractResult> {
   const { baseUrl } = resolveWorkerBaseUrl(params.settings);
@@ -187,6 +252,7 @@ export async function fetchAndParseAnnouncementPdf(params: {
     };
   }
 
+  const cleanCookie = (params.dkkdCookie || '').trim();
   const qs = new URLSearchParams({
     tab: announcement.tabId,
     page: String(announcement.pageNumber || 1),
@@ -199,13 +265,37 @@ export async function fetchAndParseAnnouncementPdf(params: {
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   params.signal?.addEventListener('abort', onParentAbort);
-  const timer = setTimeout(() => controller.abort(), 14000);
+  const timer = setTimeout(() => controller.abort(), 16000);
 
   try {
-    const res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
+    let res: Response;
+    if (cleanCookie) {
+      res = await fetch(`${baseUrl}/api/dkkd-pdf`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tab: announcement.tabId,
+          page: announcement.pageNumber || 1,
+          detailUrl: announcement.detailUrl || '',
+          postbackTarget: announcement.pdfPostbackTarget || '',
+          postbackArg: announcement.pdfPostbackArg || '',
+          inputName: announcement.pdfInputName || '',
+          dkkdCookie: cleanCookie,
+        }),
+        signal: controller.signal,
+      });
+      if (res.status === 404 || res.status === 405) {
+        res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+      }
+    } else {
+      res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+    }
 
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/pdf')) {
@@ -261,6 +351,7 @@ export interface DkkdSyncOptions {
   autoLookupTax: boolean;
   autoExtractPdfContacts: boolean;
   skipExistingInDb: boolean;
+  dkkdCookie?: string;
   cloudUserId?: string;
   userEmail?: string | null;
   permissions: EffectivePermissions;
@@ -481,19 +572,15 @@ export class DkkdSyncEngine {
     }
 
     // Cấu hình tốc độ an toàn theo yêu cầu (HYBRID/GDT: 1 luồng 1200ms; VIETQR: 2 luồng 500ms)
-    const isDemoOrOnly =
-      options.mode === 'DEMO' ||
-      options.settings.demoMode ||
-      !options.autoLookupTax ||
-      options.enrichProvider === 'dkkd_only';
+    const isDkkdOnly = !options.autoLookupTax || options.enrichProvider === 'dkkd_only';
 
-    const concurrency = isDemoOrOnly
+    const concurrency = isDkkdOnly
       ? 2
       : options.enrichProvider === 'vietqr'
         ? Math.min(Math.max(options.settings.vietqrConcurrency, 1), 2)
         : 1;
 
-    const delayMs = isDemoOrOnly
+    const delayMs = isDkkdOnly
       ? 140
       : options.enrichProvider === 'vietqr'
         ? Math.max(options.settings.vietqrDelayMs, 500)
@@ -525,10 +612,7 @@ export class DkkdSyncEngine {
       if (task.shouldExtractPdf) {
         if (pdfEmail || pdfPhone) {
           pdfStatus = 'EXTRACTED';
-        } else if (
-          options.mode !== 'DEMO' &&
-          (raw.detailUrl || raw.pdfPostbackTarget || raw.pdfInputName)
-        ) {
+        } else if (raw.detailUrl || raw.pdfPostbackTarget || raw.pdfInputName) {
           if (typeof annId === 'number') {
             const fetchingRec = await updateDkkdAnnouncementState(annId, {
               pdfStatus: 'FETCHING',
@@ -539,6 +623,7 @@ export class DkkdSyncEngine {
           const pdfRes = await fetchAndParseAnnouncementPdf({
             settings: options.settings,
             announcement: record,
+            dkkdCookie: options.dkkdCookie,
             signal,
           });
           if (pdfRes.ok) {
@@ -577,7 +662,7 @@ export class DkkdSyncEngine {
         Math.max(options.settings.cacheDays || 7, 1) * 24 * 60 * 60 * 1000;
       const isFreshExisting =
         Boolean(existingCache) &&
-        !(existingCache?.source === 'DEMO' && !options.settings.demoMode) &&
+        (existingCache?.source as string) !== 'DEMO' &&
         Date.now() - new Date(existingCache!.fetchedAt).getTime() <= cacheMaxAgeMs;
 
       if (!options.autoLookupTax) {
@@ -680,10 +765,10 @@ export class DkkdSyncEngine {
       }
 
       // 3D. Tra cứu chi tiết qua GDT / HYBRID / VIETQR (có tự thử lại khi 422/429/5xx)
-      const effectiveSettings: AppSettings =
-        options.mode === 'DEMO'
-          ? { ...options.settings, demoMode: true, provider: options.enrichProvider }
-          : { ...options.settings, provider: options.enrichProvider };
+      const effectiveSettings: AppSettings = {
+        ...options.settings,
+        provider: options.enrichProvider,
+      };
 
       let lookupResult: TaxLookupResult | null = null;
       let lastErrorMsg = '';
@@ -859,6 +944,7 @@ export class DkkdSyncEngine {
 export async function extractSingleAnnouncementPdf(params: {
   record: DkkdAnnouncementRecord;
   settings: AppSettings;
+  dkkdCookie?: string;
   userEmail?: string | null;
   permissions: EffectivePermissions;
 }): Promise<{
@@ -869,7 +955,7 @@ export async function extractSingleAnnouncementPdf(params: {
   foundPhone?: string;
   error?: string;
 }> {
-  const { record, settings, userEmail, permissions } = params;
+  const { record, settings, dkkdCookie, userEmail, permissions } = params;
   if (typeof record.id === 'number') {
     await updateDkkdAnnouncementState(record.id, { pdfStatus: 'FETCHING' });
   }
@@ -877,6 +963,7 @@ export async function extractSingleAnnouncementPdf(params: {
   const res = await fetchAndParseAnnouncementPdf({
     settings,
     announcement: record,
+    dkkdCookie,
   });
 
   if (!res.ok) {

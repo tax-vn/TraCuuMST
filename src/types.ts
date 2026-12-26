@@ -1,6 +1,6 @@
 export type ProviderMode = 'hybrid' | 'gdt' | 'vietqr';
 export type EntityType = 'dn' | 'cn';
-export type ResultSource = 'GDT' | 'HYBRID' | 'VIETQR' | 'DEMO';
+export type ResultSource = 'GDT' | 'HYBRID' | 'VIETQR';
 
 export type RiskLevel =
   | 'HOAT_DONG'
@@ -131,7 +131,6 @@ export type CaptchaSolverMode = 'local_only' | 'local_first' | 'worker_ai';
 
 export interface AppSettings {
   workerUrl: string; // Ghi đè từ localStorage (ưu tiên 1)
-  demoMode: boolean;
   provider: ProviderMode;
   captchaSolverMode: CaptchaSolverMode;
   cacheDays: CacheDurationDays;
@@ -272,7 +271,7 @@ export type DkkdSyncStatus =
 
 export type DkkdPdfStatus = 'NONE' | 'FETCHING' | 'EXTRACTED' | 'FAILED';
 
-export type DkkdScanMode = 'WORKER' | 'PASTE' | 'PDF_UPLOAD' | 'DEMO';
+export type DkkdScanMode = 'WORKER' | 'PASTE' | 'PDF_UPLOAD';
 
 export type DkkdEnrichProvider = ProviderMode | 'dkkd_only';
 
@@ -288,7 +287,7 @@ export interface DkkdAnnouncementRaw {
   pdfPostbackTarget?: string;
   pdfPostbackArg?: string;
   pdfInputName?: string;
-  /** Dữ liệu trích trực tiếp từ file PDF upload hoặc chế độ Demo (chỉ giữ trên RAM để đẩy vào Firestore bảo mật, không lưu thô vào IndexedDB) */
+  /** Dữ liệu trích trực tiếp từ file PDF upload (chỉ giữ trên RAM để đẩy vào Firestore bảo mật, không lưu thô vào IndexedDB) */
   extractedEmail?: string;
   extractedPhone?: string;
   extractedAddress?: string;

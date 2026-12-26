@@ -89,25 +89,77 @@ export function stripSensitiveContacts(result: TaxLookupResult): TaxLookupResult
 }
 
 /**
+ * Tự động dọn sạch mọi bản ghi dữ liệu mẫu (DEMO) cũ còn sót lại trong IndexedDB của trình duyệt.
+ */
+export async function purgeDemoRecordsFromIndexedDb(): Promise<number> {
+  let removed = 0;
+
+  try {
+    const allMst = await db.mstCache.toArray();
+    const demoKeys = allMst
+      .filter(
+        (rec) =>
+          (rec.source as string) === 'DEMO' ||
+          (rec.data?.source as string) === 'DEMO',
+      )
+      .map((rec) => rec.mst);
+
+    if (demoKeys.length > 0) {
+      await db.mstCache.bulkDelete(demoKeys);
+      removed += demoKeys.length;
+    }
+
+    const allLogs = await db.dkkdScanLogs.toArray();
+    const demoLogIds = allLogs
+      .filter((log) => (log.mode as string) === 'DEMO')
+      .map((log) => log.id)
+      .filter((id): id is number => typeof id === 'number');
+
+    if (demoLogIds.length > 0) {
+      await db.dkkdScanLogs.bulkDelete(demoLogIds);
+      removed += demoLogIds.length;
+    }
+
+    const allSessions = await db.lookupSessions.toArray();
+    const demoSessionIds = allSessions
+      .filter(
+        (sess) =>
+          sess.title === 'Dữ liệu mẫu kế toán (12 hóa đơn)' ||
+          sess.sourceName === 'Dữ liệu mẫu kế toán (12 hóa đơn)' ||
+          sess.rows?.some((r) => (r.result?.source as string) === 'DEMO'),
+      )
+      .map((sess) => sess.id)
+      .filter((id): id is number => typeof id === 'number');
+
+    if (demoSessionIds.length > 0) {
+      await db.lookupSessions.bulkDelete(demoSessionIds);
+      removed += demoSessionIds.length;
+    }
+  } catch {
+    // Bỏ qua nếu IndexedDB tạm thời chưa sẵn sàng
+  }
+
+  return removed;
+}
+
+/**
  * Đọc kết quả từ IndexedDB Cache kèm cơ chế Nâng cấp Cache thông minh:
  * - Nếu cacheDays === 0 (Luôn tra mới) -> trả null.
  * - Nếu bản ghi quá hạn TTL -> trả null.
  * - Nếu bản ghi chỉ là VIETQR (CHUA_XAC_THUC) mà người dùng đang chạy GDT/HYBRID -> trả null để tự tra mới GDT.
- * - Nếu bản ghi là DEMO mà người dùng đã tắt chế độ Demo -> trả null để tra dữ liệu thật.
  */
 export async function getSmartCachedResult(
   mstKey: string,
   provider: ProviderMode,
   cacheDays: CacheDurationDays,
-  demoMode: boolean,
 ): Promise<TaxLookupResult | null> {
   if (cacheDays === 0) return null;
 
   const record = await db.mstCache.get(mstKey);
   if (!record || !record.data) return null;
 
-  // Không dùng dữ liệu Demo khi đang tra cứu thực tế
-  if (record.source === 'DEMO' && !demoMode) {
+  // Tuyệt đối không trả dữ liệu DEMO cũ nếu còn sót
+  if ((record.source as string) === 'DEMO' || (record.data.source as string) === 'DEMO') {
     return null;
   }
 
@@ -150,7 +202,7 @@ export async function saveCachedResult(
     >
   >,
 ): Promise<void> {
-  if (!result.ok) return;
+  if (!result.ok || (result.source as string) === 'DEMO') return;
   const sanitized = stripSensitiveContacts(result);
   const existing = await db.mstCache.get(mstKey).catch(() => undefined);
 
@@ -230,7 +282,6 @@ export async function getCacheStats(): Promise<{
   total: number;
   gdtOrHybrid: number;
   vietqrOnly: number;
-  demoCount: number;
   dkkdAnnouncementsCount: number;
   dkkdScanLogsCount: number;
   dkkdRiskFlagCount: number;
@@ -241,23 +292,23 @@ export async function getCacheStats(): Promise<{
     db.dkkdScanLogs.count(),
   ]);
 
+  let total = 0;
   let gdtOrHybrid = 0;
   let vietqrOnly = 0;
-  let demoCount = 0;
   let dkkdRiskFlagCount = 0;
 
   for (const rec of all) {
+    if ((rec.source as string) === 'DEMO') continue;
+    total += 1;
     if (rec.source === 'GDT' || rec.source === 'HYBRID') gdtOrHybrid += 1;
     else if (rec.source === 'VIETQR') vietqrOnly += 1;
-    else if (rec.source === 'DEMO') demoCount += 1;
     if (rec.dkkdRiskFlag) dkkdRiskFlagCount += 1;
   }
 
   return {
-    total: all.length,
+    total,
     gdtOrHybrid,
     vietqrOnly,
-    demoCount,
     dkkdAnnouncementsCount,
     dkkdScanLogsCount,
     dkkdRiskFlagCount,
@@ -314,9 +365,13 @@ export async function importCacheFromJsonString(jsonText: string): Promise<JsonI
         typeof (item as MstCacheRecord).data === 'object'
       ) {
         const rec = item as MstCacheRecord;
+        const resolvedSource = rec.source || rec.data.source || 'GDT';
+        if ((resolvedSource as string) === 'DEMO' || (rec.data.source as string) === 'DEMO') {
+          continue;
+        }
         validRecords.push({
           mst: rec.mst.trim(),
-          source: rec.source || rec.data.source || 'GDT',
+          source: resolvedSource,
           fetchedAt: rec.fetchedAt || rec.data.fetchedAt || new Date().toISOString(),
           data: stripSensitiveContacts(rec.data as TaxLookupResult),
           dkkdTab: rec.dkkdTab,
@@ -383,7 +438,7 @@ export async function importCacheFromJsonString(jsonText: string): Promise<JsonI
     for (const raw of rawScanLogs) {
       if (!raw || typeof raw !== 'object') continue;
       const log = raw as DkkdScanLogRecord;
-      if (!log.scannedAt) continue;
+      if (!log.scannedAt || (log.mode as string) === 'DEMO') continue;
       validLogs.push({
         scannedAt: String(log.scannedAt),
         tabsScanned: Array.isArray(log.tabsScanned) ? log.tabsScanned : [],

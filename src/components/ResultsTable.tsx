@@ -392,7 +392,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                         Chưa có danh sách Mã số thuế nào được nạp
                       </p>
                       <p className="text-xs text-slate-500">
-                        Hãy tải file Excel/CSV, dán danh sách MST hoặc bấm &ldquo;Tải dữ liệu mẫu&rdquo; ở khung trên để bắt đầu.
+                        Hãy tải file Excel/CSV hoặc dán danh sách MST ở khung trên để bắt đầu.
                       </p>
                     </div>
                   ) : (

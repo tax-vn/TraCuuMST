@@ -73,6 +73,8 @@ export interface CloudSessionSummary {
 const profileReadyMap = new Map<string, Promise<void>>();
 const settingsWriteQueue = new Map<string, Promise<void>>();
 const cacheWriteQueue = new Map<string, Promise<void>>();
+const publicWriteQueue = new Map<string, Promise<void>>();
+const PUBLIC_SYNCED_STORAGE_KEY = 'tracuumst_public_synced_v1';
 
 function enqueueSerialized(
   queueMap: Map<string, Promise<void>>,
@@ -165,7 +167,6 @@ export async function loadCloudSettings(uid: string): Promise<Partial<AppSetting
     const d = snap.data();
     return {
       workerUrl: clampStr(d.workerUrl, 300),
-      demoMode: Boolean(d.demoMode),
       provider: safeEnum(d.provider, ['hybrid', 'gdt', 'vietqr'] as const, 'hybrid'),
       captchaSolverMode: safeEnum(
         d.captchaSolverMode,
@@ -193,7 +194,7 @@ export async function saveCloudSettings(uid: string, settings: AppSettings): Pro
 
   const mutableFields = {
     workerUrl: clampStr(settings.workerUrl, 300),
-    demoMode: Boolean(settings.demoMode),
+    demoMode: false,
     provider: safeEnum<ProviderMode>(settings.provider, ['hybrid', 'gdt', 'vietqr'], 'hybrid'),
     captchaSolverMode: safeEnum<CaptchaSolverMode>(
       settings.captchaSolverMode,
@@ -237,7 +238,6 @@ export async function getCloudCachedMst(
   mst: string,
   provider: ProviderMode,
   cacheDays: CacheDurationDays,
-  demoMode: boolean,
 ): Promise<TaxLookupResult | null> {
   if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst) || cacheDays <= 0) return null;
   const path = `users/${uid}/mstCache/${mst}`;
@@ -251,9 +251,9 @@ export async function getCloudCachedMst(
     const maxAgeMs = cacheDays * 24 * 60 * 60 * 1000;
     if (Date.now() - cachedAt > maxAgeMs) return null;
 
-    const source = safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR', 'DEMO'], 'GDT');
-    if (!demoMode && source === 'DEMO') return null;
-    if (demoMode && source !== 'DEMO') return null;
+    if (String(d.source ?? '') === 'DEMO') return null;
+    const source = safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT');
+
     // Chỉ tự nâng cấp bản ghi VIETQR cũ khi chưa có tình trạng hoạt động thuế
     if (
       (provider === 'hybrid' || provider === 'gdt') &&
@@ -292,19 +292,241 @@ export async function getCloudCachedMst(
   }
 }
 
+export async function savePublicMstRecord(
+  uid: string,
+  mst: string,
+  result: TaxLookupResult,
+): Promise<void> {
+  if (!result.ok || !result.found || (result.source as string) === 'DEMO') return;
+  if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst)) return;
+
+  const ref = doc(db, 'publicMstDirectory', mst);
+
+  const mutableFields = {
+    source: safeEnum<ResultSource>(result.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT'),
+    found: true,
+    tenChinhThuc: clampStr(result.tenChinhThuc, 300),
+    tenQuocTe: clampStr(result.tenQuocTe, 300),
+    tenVietTat: clampStr(result.tenVietTat, 150),
+    diaChi: clampStr(result.diaChi, 500),
+    nguoiDaiDien: clampStr(result.nguoiDaiDien, 150),
+    coQuanThue: clampStr(result.coQuanThue, 200),
+    ngayDangKy: clampStr(result.ngayDangKy, 40),
+    loaiHinh: clampStr(result.loaiHinh, 120),
+    ngayThayDoiThongTin: clampStr(result.ngayThayDoiThongTin, 40),
+    tinhTrangGoc: clampStr(result.tinhTrangGoc, 300),
+    mucDoRuiRo: safeEnum<RiskLevel>(
+      result.mucDoRuiRo,
+      ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY'],
+      'CHUA_XAC_THUC',
+    ),
+    fetchedAt: clampStr(result.fetchedAt || new Date().toISOString(), 40),
+    warning: clampStr(result.warning, 500),
+    cachedAt: Date.now(),
+    updatedByUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+
+  return enqueueSerialized(publicWriteQueue, mst, async () => {
+    try {
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          mst,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, mutableFields);
+      }
+    } catch {
+      // Không làm gián đoạn luồng tra cứu nếu không thể ghi kho công khai
+    }
+  });
+}
+
+/**
+ * Đọc trực tiếp 1 bản ghi MST thật từ Kho Cơ sở dữ liệu MST dùng chung (/publicMstDirectory/{mst}).
+ * Hoạt động KHÔNG CẦN ĐĂNG NHẬP — tuyệt đối không chứa Email/SĐT nội bộ.
+ */
+export async function getPublicMstRecord(
+  mst: string,
+  provider: ProviderMode,
+  cacheDays: CacheDurationDays,
+): Promise<TaxLookupResult | null> {
+  if (!VALID_MST_REGEX.test(mst) || cacheDays <= 0) return null;
+
+  try {
+    const snap = await getDoc(doc(db, 'publicMstDirectory', mst));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (!d.found || String(d.source ?? '') === 'DEMO') return null;
+
+    const cachedAt = Number(d.cachedAt) || 0;
+    const maxAgeMs = cacheDays * 24 * 60 * 60 * 1000;
+    if (cachedAt > 0 && Date.now() - cachedAt > maxAgeMs) return null;
+
+    const source = safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT');
+    if (
+      (provider === 'hybrid' || provider === 'gdt') &&
+      source === 'VIETQR' &&
+      d.mucDoRuiRo === 'CHUA_XAC_THUC'
+    ) {
+      return null;
+    }
+
+    return {
+      ok: true,
+      found: true,
+      source,
+      mst: clampStr(d.mst || mst, 20),
+      tenChinhThuc: clampStr(d.tenChinhThuc, 300),
+      tenQuocTe: clampStr(d.tenQuocTe, 300),
+      tenVietTat: clampStr(d.tenVietTat, 150),
+      diaChi: clampStr(d.diaChi, 500),
+      nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
+      coQuanThue: clampStr(d.coQuanThue, 200),
+      ngayDangKy: clampStr(d.ngayDangKy, 40),
+      loaiHinh: clampStr(d.loaiHinh, 120),
+      ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
+      tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
+      mucDoRuiRo: safeEnum<RiskLevel>(
+        d.mucDoRuiRo,
+        ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY'],
+        'CHUA_XAC_THUC',
+      ),
+      captchaAttempts: 0,
+      fetchedAt: clampStr(d.fetchedAt, 40),
+      warning: clampStr(d.warning, 500),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tải danh sách bản ghi MST thật từ Kho Cơ sở dữ liệu MST dùng chung (/publicMstDirectory).
+ * Hoạt động KHÔNG CẦN ĐĂNG NHẬP để khách truy cập xem & tra cứu dữ liệu thật ngay.
+ */
+export async function pullPublicMstDirectory(
+  maxDocs = 100,
+): Promise<Array<{ mst: string; result: TaxLookupResult; cachedAt: number }>> {
+  try {
+    const q = query(
+      collection(db, 'publicMstDirectory'),
+      where('found', '==', true),
+      limit(Math.min(Math.max(1, maxDocs), 100)),
+    );
+    const snap = await getDocs(q);
+    const items = snap.docs
+      .map((docSnap): { mst: string; result: TaxLookupResult; cachedAt: number } | null => {
+        const d = docSnap.data();
+        if (String(d.source ?? '') === 'DEMO') return null;
+        const mst = clampStr(d.mst || docSnap.id, 20);
+        if (!mst) return null;
+        return {
+          mst,
+          cachedAt: Number(d.cachedAt) || Date.now(),
+          result: {
+            ok: true,
+            found: true,
+            source: safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT'),
+            mst,
+            tenChinhThuc: clampStr(d.tenChinhThuc, 300),
+            tenQuocTe: clampStr(d.tenQuocTe, 300),
+            tenVietTat: clampStr(d.tenVietTat, 150),
+            diaChi: clampStr(d.diaChi, 500),
+            nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
+            coQuanThue: clampStr(d.coQuanThue, 200),
+            ngayDangKy: clampStr(d.ngayDangKy, 40),
+            loaiHinh: clampStr(d.loaiHinh, 120),
+            ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
+            tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
+            mucDoRuiRo: safeEnum<RiskLevel>(
+              d.mucDoRuiRo,
+              ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY'],
+              'CHUA_XAC_THUC',
+            ),
+            captchaAttempts: 0,
+            fetchedAt: clampStr(d.fetchedAt, 40),
+            warning: clampStr(d.warning, 500),
+          },
+        };
+      })
+      .filter((x): x is { mst: string; result: TaxLookupResult; cachedAt: number } => x !== null);
+    return items.sort((a, b) => b.cachedAt - a.cachedAt);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Đồng bộ ngược nền các bản ghi MST thật từ IndexedDB cục bộ lên Kho MST dùng chung (/publicMstDirectory)
+ * (chỉ chạy tối đa 40 bản ghi chưa đồng bộ mỗi phiên để tiết kiệm hạn mức ghi Firestore).
+ */
+export async function backfillLocalCacheToPublicDirectory(
+  uid: string,
+  records: Array<{ mst: string; data: TaxLookupResult }>,
+): Promise<number> {
+  if (!VALID_ID_REGEX.test(uid) || records.length === 0) return 0;
+
+  let syncedSet = new Set<string>();
+  try {
+    const raw = localStorage.getItem(PUBLIC_SYNCED_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) syncedSet = new Set(arr.map(String));
+    }
+  } catch {
+    // Bỏ qua lỗi đọc localStorage
+  }
+
+  const candidates = records
+    .filter(
+      (r) =>
+        r.mst &&
+        VALID_MST_REGEX.test(r.mst) &&
+        r.data?.ok &&
+        r.data?.found &&
+        (r.data.source as string) !== 'DEMO' &&
+        !syncedSet.has(r.mst),
+    )
+    .slice(0, 40);
+
+  if (candidates.length === 0) return 0;
+
+  let pushed = 0;
+  for (const item of candidates) {
+    await savePublicMstRecord(uid, item.mst, item.data);
+    syncedSet.add(item.mst);
+    pushed += 1;
+  }
+
+  try {
+    localStorage.setItem(
+      PUBLIC_SYNCED_STORAGE_KEY,
+      JSON.stringify(Array.from(syncedSet).slice(-1000)),
+    );
+  } catch {
+    // Bỏ qua lỗi ghi localStorage
+  }
+
+  return pushed;
+}
+
 export async function saveCloudCachedMst(
   uid: string,
   mst: string,
   result: TaxLookupResult,
 ): Promise<void> {
-  if (!result.ok || result.source === 'DEMO') return;
+  if (!result.ok || (result.source as string) === 'DEMO') return;
   if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst)) return;
 
   const path = `users/${uid}/mstCache/${mst}`;
   const ref = doc(db, 'users', uid, 'mstCache', mst);
 
   const mutableFields = {
-    source: safeEnum<ResultSource>(result.source, ['GDT', 'HYBRID', 'VIETQR', 'DEMO'], 'GDT'),
+    source: safeEnum<ResultSource>(result.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT'),
     found: Boolean(result.found),
     tenChinhThuc: clampStr(result.tenChinhThuc, 300),
     tenQuocTe: clampStr(result.tenQuocTe, 300),
@@ -328,7 +550,7 @@ export async function saveCloudCachedMst(
     updatedAt: serverTimestamp(),
   };
 
-  return enqueueSerialized(cacheWriteQueue, `${uid}:${mst}`, async () => {
+  await enqueueSerialized(cacheWriteQueue, `${uid}:${mst}`, async () => {
     try {
       await waitForUserProfile(uid);
       const snap = await getDoc(ref);
@@ -346,6 +568,11 @@ export async function saveCloudCachedMst(
       handleFirestoreError(error, OperationType.WRITE, path);
     }
   });
+
+  // Đồng thời cập nhật Kho MST dùng chung (/publicMstDirectory) cho mọi bản ghi thật đã tìm thấy
+  if (result.found) {
+    void savePublicMstRecord(uid, mst, result);
+  }
 }
 
 export async function pullRecentCloudCache(
@@ -362,38 +589,41 @@ export async function pullRecentCloudCache(
       limit(Math.min(Math.max(1, maxDocs), 100)),
     );
     const snap = await getDocs(q);
-    const items = snap.docs.map((docSnap) => {
-      const d = docSnap.data();
-      const mst = clampStr(d.mst || docSnap.id, 20);
-      return {
-        mst,
-        cachedAt: Number(d.cachedAt) || Date.now(),
-        result: {
-          ok: true,
-          found: Boolean(d.found),
-          source: safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR', 'DEMO'], 'GDT'),
+    const items = snap.docs
+      .map((docSnap): { mst: string; result: TaxLookupResult; cachedAt: number } | null => {
+        const d = docSnap.data();
+        if (String(d.source ?? '') === 'DEMO') return null;
+        const mst = clampStr(d.mst || docSnap.id, 20);
+        return {
           mst,
-          tenChinhThuc: clampStr(d.tenChinhThuc, 300),
-          tenQuocTe: clampStr(d.tenQuocTe, 300),
-          tenVietTat: clampStr(d.tenVietTat, 150),
-          diaChi: clampStr(d.diaChi, 500),
-          nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
-          coQuanThue: clampStr(d.coQuanThue, 200),
-          ngayDangKy: clampStr(d.ngayDangKy, 40),
-          loaiHinh: clampStr(d.loaiHinh, 120),
-          ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
-          tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
-          mucDoRuiRo: safeEnum<RiskLevel>(
-            d.mucDoRuiRo,
-            ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY'],
-            'CHUA_XAC_THUC',
-          ),
-          captchaAttempts: clampInt(d.captchaAttempts, 0, 20, 0),
-          fetchedAt: clampStr(d.fetchedAt, 40),
-          warning: clampStr(d.warning, 500),
-        },
-      };
-    });
+          cachedAt: Number(d.cachedAt) || Date.now(),
+          result: {
+            ok: true,
+            found: Boolean(d.found),
+            source: safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR'], 'GDT'),
+            mst,
+            tenChinhThuc: clampStr(d.tenChinhThuc, 300),
+            tenQuocTe: clampStr(d.tenQuocTe, 300),
+            tenVietTat: clampStr(d.tenVietTat, 150),
+            diaChi: clampStr(d.diaChi, 500),
+            nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
+            coQuanThue: clampStr(d.coQuanThue, 200),
+            ngayDangKy: clampStr(d.ngayDangKy, 40),
+            loaiHinh: clampStr(d.loaiHinh, 120),
+            ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
+            tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
+            mucDoRuiRo: safeEnum<RiskLevel>(
+              d.mucDoRuiRo,
+              ['HOAT_DONG', 'TAM_NGUNG', 'RUI_RO_CAO', 'CHUA_XAC_THUC', 'KHONG_TIM_THAY'],
+              'CHUA_XAC_THUC',
+            ),
+            captchaAttempts: clampInt(d.captchaAttempts, 0, 20, 0),
+            fetchedAt: clampStr(d.fetchedAt, 40),
+            warning: clampStr(d.warning, 500),
+          },
+        };
+      })
+      .filter((x): x is { mst: string; result: TaxLookupResult; cachedAt: number } => x !== null);
     return items.sort((a, b) => b.cachedAt - a.cachedAt);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
@@ -599,7 +829,7 @@ export async function loadCloudSessionRows(uid: string, sessionId: string): Prom
               found: Boolean(d.resultFound),
               source: safeEnum<ResultSource>(
                 d.resultSource,
-                ['GDT', 'HYBRID', 'VIETQR', 'DEMO'],
+                ['GDT', 'HYBRID', 'VIETQR'],
                 'GDT',
               ),
               mst: String(d.mstChuan || ''),

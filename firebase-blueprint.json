@@ -144,7 +144,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["GDT", "HYBRID", "VIETQR", "DEMO"],
+          "enum": ["GDT", "HYBRID", "VIETQR"],
           "maxLength": 16,
           "description": "Data source."
         },
@@ -731,6 +731,152 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PublicMstRecord": {
+      "title": "PublicMstRecord",
+      "description": "Shared public official Vietnamese business/tax registry record readable without login (strictly excludes private email/phone and internal notes).",
+      "type": "object",
+      "properties": {
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^[0-9\\-]+$",
+          "description": "Normalized Vietnamese Tax ID matching the document ID."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["GDT", "HYBRID", "VIETQR"],
+          "maxLength": 16,
+          "description": "Real official data provider source."
+        },
+        "found": {
+          "type": "boolean",
+          "description": "Whether the tax ID was found in official sources."
+        },
+        "tenChinhThuc": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Official registered Vietnamese company name."
+        },
+        "tenQuocTe": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "International company name."
+        },
+        "tenVietTat": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150,
+          "description": "Short/abbreviated company name."
+        },
+        "diaChi": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Registered head office address."
+        },
+        "nguoiDaiDien": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 150,
+          "description": "Legal representative name."
+        },
+        "coQuanThue": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Managing tax authority."
+        },
+        "ngayDangKy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Business registration date."
+        },
+        "loaiHinh": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Enterprise legal type."
+        },
+        "ngayThayDoiThongTin": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Latest information change date."
+        },
+        "tinhTrangGoc": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Raw GDT tax operating status text."
+        },
+        "mucDoRuiRo": {
+          "type": "string",
+          "enum": ["HOAT_DONG", "TAM_NGUNG", "RUI_RO_CAO", "CHUA_XAC_THUC", "KHONG_TIM_THAY"],
+          "maxLength": 24,
+          "description": "Normalized risk classification."
+        },
+        "fetchedAt": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "ISO timestamp when data was fetched from official source."
+        },
+        "warning": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "description": "Optional verification warning message."
+        },
+        "cachedAt": {
+          "type": "number",
+          "minimum": 1,
+          "description": "Epoch milliseconds when cached."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the verified user who last refreshed this public record."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "mst",
+        "source",
+        "found",
+        "tenChinhThuc",
+        "tenQuocTe",
+        "tenVietTat",
+        "diaChi",
+        "nguoiDaiDien",
+        "coQuanThue",
+        "ngayDangKy",
+        "loaiHinh",
+        "ngayThayDoiThongTin",
+        "tinhTrangGoc",
+        "mucDoRuiRo",
+        "fetchedAt",
+        "warning",
+        "cachedAt",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -765,6 +911,10 @@
     "/companyPhones/{mstId}": {
       "schema": { "$ref": "#/entities/CompanyPhone" },
       "description": "Protected company phone directory restricted to primary admin and authorized members with canViewPhone."
+    },
+    "/publicMstDirectory/{mstId}": {
+      "schema": { "$ref": "#/entities/PublicMstRecord" },
+      "description": "Shared public Vietnamese tax/business directory readable by guests and signed-in users; writable only by verified users; deletable only by primary admin."
     }
   }
 }

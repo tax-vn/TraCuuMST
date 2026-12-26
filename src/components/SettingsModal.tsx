@@ -104,29 +104,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* Chế độ Demo vs Dữ liệu thực */}
-          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg flex items-start justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-xs font-semibold text-slate-900">
-                Chế độ Demo dữ liệu mẫu (dùng khi chưa gắn Worker)
-              </div>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Khi bật, ứng dụng dùng kho dữ liệu mô phỏng đầy đủ 4 nhóm rủi ro để kiểm thử giao diện và xuất Excel. Tắt chế độ này khi bạn đã kết nối Cloudflare Worker thực.
-              </p>
-            </div>
-            <label className="inline-flex items-center cursor-pointer shrink-0 pt-0.5">
-              <input
-                type="checkbox"
-                checked={draft.demoMode}
-                onChange={(e) => setDraft({ ...draft, demoMode: e.target.checked })}
-                className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
-              />
-              <span className="ml-2 text-xs font-semibold text-slate-800 whitespace-nowrap">
-                {draft.demoMode ? 'Đang bật Demo' : 'Đang dùng Worker'}
-              </span>
-            </label>
-          </div>
-
           {/* URL Cloudflare Worker */}
           <div className="space-y-2">
             <label className="block text-xs font-semibold text-slate-800">
@@ -141,8 +118,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   setDraft({
                     ...draft,
                     workerUrl: val,
-                    // Tự động gợi ý tắt Demo khi người dùng dán URL Worker thật
-                    demoMode: val.trim() ? false : draft.demoMode,
                   });
                 }}
                 placeholder="https://tracuums-worker.your-subdomain.workers.dev"

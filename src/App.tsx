@@ -34,7 +34,6 @@ import type {
   ProviderMode,
   TaxLookupResult,
 } from './types';
-import { SAMPLE_ACCOUNTING_INPUTS, lookupDemoTaxResult } from './data/demoData';
 import { parsePastedInput, validateAndNormalizeMst } from './utils/mstValidator';
 import { compareCompanyNames } from './utils/nameMatcher';
 import {
@@ -49,20 +48,24 @@ import {
 } from './services/taxApiClient';
 import {
   getSmartCachedResult,
+  purgeDemoRecordsFromIndexedDb,
   saveCachedResult,
   saveLookupSession,
   type LookupSessionRecord,
   type MstCacheRecord,
 } from './services/db';
-import { getMstCacheRecord } from './services/dkkdRepository';
+import { getMstCacheRecord, listAllMstCacheRecords } from './services/dkkdRepository';
 import { LookupQueueEngine } from './services/lookupQueue';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
+  backfillLocalCacheToPublicDirectory,
   getCloudCachedMst,
+  getPublicMstRecord,
   loadCloudSettings,
   saveCloudCachedMst,
   saveCloudLookupSession,
   saveCloudSettings,
+  savePublicMstRecord,
 } from './services/cloudSyncService';
 import {
   fetchCompanyEmailsByMsts,
@@ -106,8 +109,6 @@ function buildBatchRowsFromItems(
     originalRowData?: Record<string, string>;
   }>,
   suggestLeadingZero: boolean,
-  prefillDemoResults = false,
-  provider: ProviderMode = 'hybrid',
 ): BatchRow[] {
   const firstRowByKey = new Map<string, number>();
 
@@ -127,7 +128,7 @@ function buildBatchRowsFromItems(
       }
     }
 
-    const row: BatchRow = {
+    return {
       id: `row_${rowIndex}_${Math.random().toString(36).slice(2, 8)}`,
       rowIndex,
       mstGoc: v.raw,
@@ -144,25 +145,6 @@ function buildBatchRowsFromItems(
       fromCache: false,
       originalRowData: item.originalRowData,
     };
-
-    if (prefillDemoResults && v.canLookup) {
-      const demoRes = lookupDemoTaxResult(v.mstChuan, provider, v.entityType);
-      row.result = demoRes;
-      row.lookupState = 'HOAN_THANH';
-      if (row.tenCongTyGoc && demoRes.found && demoRes.tenChinhThuc) {
-        const cmp = compareCompanyNames(
-          row.tenCongTyGoc,
-          demoRes.tenChinhThuc,
-          demoRes.tenVietTat,
-        );
-        if (cmp) {
-          row.nameSimilarity = cmp.similarity;
-          row.isNameMismatch = cmp.isMismatch;
-        }
-      }
-    }
-
-    return row;
   });
 }
 
@@ -176,22 +158,8 @@ function formatEta(seconds: number | null): string {
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
-  const [rows, setRows] = useState<BatchRow[]>(() => {
-    const initialSettings = loadAppSettings();
-    // Theo lựa chọn người dùng: bật sẵn chế độ Demo kèm bảng mẫu để dùng thử ngay
-    if (initialSettings.demoMode) {
-      return buildBatchRowsFromItems(
-        SAMPLE_ACCOUNTING_INPUTS,
-        initialSettings.suggestLeadingZero,
-        true,
-        initialSettings.provider,
-      );
-    }
-    return [];
-  });
-  const [sourceLabel, setSourceLabel] = useState<string>(() =>
-    loadAppSettings().demoMode ? 'Dữ liệu mẫu kế toán (12 hóa đơn)' : '',
-  );
+  const [rows, setRows] = useState<BatchRow[]>([]);
+  const [sourceLabel, setSourceLabel] = useState<string>('');
 
   // Workbook Excel đang mở để cho phép chỉnh lại ánh xạ cột
   const workbookRef = useRef<XLSX.WorkBook | null>(null);
@@ -258,7 +226,16 @@ export default function App() {
     clearAuthError();
   }, [authError, clearAuthError, showToast]);
 
-  // Tải cài đặt đồng bộ từ Firestore một lần khi người dùng đăng nhập
+  // Dọn sạch mọi bản ghi dữ liệu mẫu (DEMO) cũ nếu còn tồn đọng trong IndexedDB
+  useEffect(() => {
+    void purgeDemoRecordsFromIndexedDb().then((removed) => {
+      if (removed > 0) {
+        setDbRefreshToken((n) => n + 1);
+      }
+    });
+  }, []);
+
+  // Tải cài đặt đồng bộ từ Firestore một lần khi người dùng đăng nhập & đẩy nền MST thật lên Kho dùng chung
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
@@ -282,6 +259,14 @@ export default function App() {
       .catch(() => {
         // Không làm gián đoạn phiên cục bộ nếu mạng yếu
       });
+
+    // Đồng bộ nền các bản ghi MST thật trong trình duyệt lên Kho DB MST dùng chung để khách chưa đăng nhập tra được ngay
+    void listAllMstCacheRecords()
+      .then((localRecs) => {
+        if (cancelled || localRecs.length === 0) return;
+        return backfillLocalCacheToPublicDirectory(user.uid, localRecs);
+      })
+      .catch(() => {});
 
     return () => {
       cancelled = true;
@@ -586,11 +571,9 @@ export default function App() {
       }
       showToast(
         'ok',
-        next.demoMode
-          ? 'Đã lưu cài đặt (Chế độ Demo đang bật).'
-          : user
-            ? 'Đã lưu cấu hình Worker và đồng bộ lên Firebase.'
-            : 'Đã lưu cấu hình Cloudflare Worker.',
+        user
+          ? 'Đã lưu cấu hình Worker và đồng bộ lên Firebase.'
+          : 'Đã lưu cấu hình Cloudflare Worker.',
       );
     },
     [showToast, user],
@@ -613,7 +596,7 @@ export default function App() {
           note: r.maDoiTuongGoc,
           originalRowData: r.originalRowData,
         }));
-        setRows(buildBatchRowsFromItems(items, value, false, next.provider));
+        setRows(buildBatchRowsFromItems(items, value));
         showToast(
           'info',
           value
@@ -857,27 +840,7 @@ export default function App() {
     showToast('ok', `Đã nạp ${built.length} dòng. Bấm "Bắt đầu tra cứu" để kiểm tra trạng thái thuế.`);
   };
 
-  // Nạp dữ liệu mẫu kế toán (12 dòng bao phủ mọi tình huống)
-  const handleLoadSampleData = () => {
-    workbookRef.current = null;
-    setParsedWorkbook(null);
-    const built = buildBatchRowsFromItems(
-      SAMPLE_ACCOUNTING_INPUTS,
-      settings.suggestLeadingZero,
-      false,
-      settings.provider,
-    );
-    setRows(built);
-    setSourceLabel('Dữ liệu mẫu kế toán (12 hóa đơn)');
-    setActiveFilter('ALL');
-    setProgress(INITIAL_PROGRESS);
-    showToast(
-      'info',
-      'Đã nạp 12 dòng dữ liệu mẫu (đủ MST 10 số, chi nhánh 13 số, thiếu số 0, sai checksum, CCCD, trùng lặp). Bấm "Bắt đầu tra cứu"!',
-    );
-  };
-
-  // Tra cứu nhanh 1 MST đơn lẻ
+  // Tra cứu nhanh 1 MST đơn lẻ (ưu tiên Kho DB MST thật cục bộ + Kho DB đám mây không cần đăng nhập -> API trực tiếp)
   const handleQuickLookup = async (rawInput: string) => {
     setQuickError('');
     const v = validateAndNormalizeMst(rawInput, settings.suggestLeadingZero);
@@ -892,8 +855,20 @@ export default function App() {
         v.mstChuan,
         settings.provider,
         settings.cacheDays,
-        settings.demoMode,
       );
+
+      // Kiểm tra Kho Cơ sở dữ liệu MST dùng chung trên đám mây (hoạt động cả khi CHƯA đăng nhập)
+      if (!result) {
+        result = await getPublicMstRecord(
+          v.mstChuan,
+          settings.provider,
+          settings.cacheDays,
+        ).catch(() => null);
+        if (result) {
+          await saveCachedResult(v.mstChuan, result).catch(() => {});
+          setDbRefreshToken((n) => n + 1);
+        }
+      }
 
       if (!result && user) {
         result = await getCloudCachedMst(
@@ -901,10 +876,13 @@ export default function App() {
           v.mstChuan,
           settings.provider,
           settings.cacheDays,
-          settings.demoMode,
         ).catch(() => null);
         if (result) {
           await saveCachedResult(v.mstChuan, result).catch(() => {});
+          if (result.found) {
+            void savePublicMstRecord(user.uid, v.mstChuan, result);
+          }
+          setDbRefreshToken((n) => n + 1);
         }
       }
 
@@ -919,7 +897,8 @@ export default function App() {
         });
         fromCache = false;
         await saveCachedResult(v.mstChuan, result).catch(() => {});
-        if (user && result.ok && result.source !== 'DEMO') {
+        setDbRefreshToken((n) => n + 1);
+        if (user && result.ok) {
           void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
         }
       }
@@ -1283,34 +1262,6 @@ export default function App() {
             </div>
           )}
 
-        {/* Thông báo Chế độ Demo mềm mại, cho phép chuyển sang tra cứu dữ liệu thực ngay */}
-        {settings.demoMode && (
-          <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-950">
-            <div className="flex items-center gap-2">
-              <Info className="w-4 h-4 text-blue-700 shrink-0" />
-              <span>
-                Đang chạy <strong>Chế độ Demo dữ liệu mẫu</strong>. Bạn có thể tắt Demo để tra dữ liệu thực tế ngay lập tức qua chế độ Đa nguồn trực tiếp (VietQR + Esgoo chống 429, không cần gắn Worker).
-              </span>
-            </div>
-            <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
-              <button
-                type="button"
-                onClick={() => handleUpdateSettings({ ...settings, demoMode: false })}
-                className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer"
-              >
-                Tra dữ liệu thực ngay
-              </button>
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline whitespace-nowrap cursor-pointer"
-              >
-                Cài đặt nâng cao
-              </button>
-            </div>
-          </div>
-        )}
-
         {activeWorkspace === 'batch' && (
           <>
         {/* Khu vực Nhập liệu (3 phương thức: Tra nhanh, Excel/CSV, Dán trực tiếp) */}
@@ -1321,7 +1272,6 @@ export default function App() {
           onChangeProvider={handleChangeProvider}
           onFileSelected={handleFileSelected}
           onPasteSubmit={handlePasteSubmit}
-          onLoadSampleData={handleLoadSampleData}
           onQuickLookup={handleQuickLookup}
           quickLookupLoading={quickLoading}
           quickLookupError={quickError}
@@ -1462,11 +1412,9 @@ export default function App() {
                   <span className="font-sans text-slate-500">
                     Chế độ:{' '}
                     <strong className="text-slate-800">
-                      {settings.demoMode
-                        ? 'Demo cục bộ'
-                        : settings.provider === 'vietqr'
-                          ? `VietQR (${settings.vietqrConcurrency} luồng · ${settings.vietqrDelayMs}ms)`
-                          : `${settings.provider.toUpperCase()} (${settings.gdtConcurrency} luồng · ${settings.gdtDelayMs}ms)`}
+                      {settings.provider === 'vietqr'
+                        ? `VietQR (${settings.vietqrConcurrency} luồng · ${settings.vietqrDelayMs}ms)`
+                        : `${settings.provider.toUpperCase()} (${settings.gdtConcurrency} luồng · ${settings.gdtDelayMs}ms)`}
                     </strong>
                   </span>
                 )}

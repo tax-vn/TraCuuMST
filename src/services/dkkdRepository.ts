@@ -26,11 +26,13 @@ export async function getMstCacheRecord(mst: string): Promise<MstCacheRecord | u
 
 export async function listAllMstCacheRecords(): Promise<MstCacheRecord[]> {
   const all = await db.mstCache.toArray();
-  return all.sort((a, b) => {
-    const tA = new Date(a.fetchedAt || 0).getTime();
-    const tB = new Date(b.fetchedAt || 0).getTime();
-    return tB - tA;
-  });
+  return all
+    .filter((rec) => (rec.source as string) !== 'DEMO' && (rec.data?.source as string) !== 'DEMO')
+    .sort((a, b) => {
+      const tA = new Date(a.fetchedAt || 0).getTime();
+      const tB = new Date(b.fetchedAt || 0).getTime();
+      return tB - tA;
+    });
 }
 
 export async function updateMstCacheNote(mst: string, note: string): Promise<void> {
@@ -78,8 +80,8 @@ export async function upsertMstFromDkkd(
     updatedSource: 'DKKD_SCAN',
   });
 
-  // Đồng bộ tự động lên kho Cloud mstCache trên Firebase khi người dùng đã đăng nhập (không đẩy bản ghi DEMO)
-  if (params.cloudUserId && sanitized.ok && sanitized.source !== 'DEMO') {
+  // Đồng bộ tự động lên kho Cloud mstCache & Kho DB MST dùng chung (/publicMstDirectory) trên Firebase khi đã đăng nhập
+  if (params.cloudUserId && sanitized.ok) {
     void saveCloudCachedMst(params.cloudUserId, params.mst, sanitized).catch(() => {
       // Không chặn luồng cục bộ nếu kết nối đám mây tạm thời yếu
     });

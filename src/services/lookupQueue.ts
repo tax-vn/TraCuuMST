@@ -5,7 +5,12 @@ import type {
   TaxLookupResult,
 } from '../types';
 import { getSmartCachedResult, saveCachedResult } from './db';
-import { getCloudCachedMst, saveCloudCachedMst } from './cloudSyncService';
+import {
+  getCloudCachedMst,
+  getPublicMstRecord,
+  saveCloudCachedMst,
+  savePublicMstRecord,
+} from './cloudSyncService';
 import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
 
 export interface QueueTask {
@@ -115,17 +120,13 @@ export class LookupQueueEngine {
     this.currentMst = '';
 
     const isDirectMultiSource = settings.provider === 'vietqr' || settings.provider === 'hybrid';
-    const concurrency = settings.demoMode
-      ? 2
-      : isDirectMultiSource
-        ? 1
-        : Math.min(Math.max(settings.gdtConcurrency, 1), 2);
+    const concurrency = isDirectMultiSource
+      ? 1
+      : Math.min(Math.max(settings.gdtConcurrency, 1), 2);
 
-    const delayBetweenMs = settings.demoMode
-      ? 120
-      : isDirectMultiSource
-        ? Math.min(Math.max(settings.vietqrDelayMs, 250), 1500)
-        : Math.max(settings.gdtDelayMs, 1200);
+    const delayBetweenMs = isDirectMultiSource
+      ? Math.min(Math.max(settings.vietqrDelayMs, 250), 1500)
+      : Math.max(settings.gdtDelayMs, 1200);
 
     const emitProgress = () => {
       const elapsedSec = this.startedAt ? (Date.now() - this.startedAt) / 1000 : 0;
@@ -192,15 +193,25 @@ export class LookupQueueEngine {
         callbacks.onTaskStart(nextTask.lookupKey);
         emitProgress();
 
-        // 1. Kiểm tra IndexedDB Cache trước, sau đó đến Firestore Cache (nếu đã đăng nhập)
+        // 1. Kiểm tra IndexedDB Cache -> Kho DB MST dùng chung (/publicMstDirectory, không cần đăng nhập) -> Firestore cá nhân (nếu đăng nhập)
         if (!bypassCache) {
           try {
             let cached = await getSmartCachedResult(
               nextTask.mstChuan,
               settings.provider,
               settings.cacheDays,
-              settings.demoMode,
             );
+
+            if (!cached) {
+              cached = await getPublicMstRecord(
+                nextTask.mstChuan,
+                settings.provider,
+                settings.cacheDays,
+              );
+              if (cached) {
+                await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
+              }
+            }
 
             if (!cached && cloudUserId) {
               cached = await getCloudCachedMst(
@@ -208,10 +219,12 @@ export class LookupQueueEngine {
                 nextTask.mstChuan,
                 settings.provider,
                 settings.cacheDays,
-                settings.demoMode,
               );
               if (cached) {
                 await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
+                if (cached.found) {
+                  void savePublicMstRecord(cloudUserId, nextTask.mstChuan, cached);
+                }
               }
             }
 
@@ -230,7 +243,7 @@ export class LookupQueueEngine {
           }
         }
 
-        // 2. Gọi API Worker (hoặc Demo / VietQR trực tiếp)
+        // 2. Gọi API tra cứu thực tế (VietQR + Esgoo trực tiếp hoặc GDT Worker)
         let networkCallMade = false;
         try {
           networkCallMade = true;
@@ -242,13 +255,13 @@ export class LookupQueueEngine {
             signal,
           });
 
-          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Firestore nếu đã đăng nhập
+          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Firestore + Kho DB dùng chung nếu đã đăng nhập
           try {
             await saveCachedResult(nextTask.mstChuan, result);
           } catch {
             // Không chặn luồng chính nếu trình duyệt hạn chế IndexedDB
           }
-          if (cloudUserId && result.ok && result.source !== 'DEMO') {
+          if (cloudUserId && result.ok) {
             void saveCloudCachedMst(cloudUserId, nextTask.mstChuan, result).catch(() => {});
           }
 
