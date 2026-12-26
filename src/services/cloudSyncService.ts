@@ -220,8 +220,14 @@ export async function getCloudCachedMst(
     const source = safeEnum<ResultSource>(d.source, ['GDT', 'HYBRID', 'VIETQR', 'DEMO'], 'GDT');
     if (!demoMode && source === 'DEMO') return null;
     if (demoMode && source !== 'DEMO') return null;
-    // Tự động nâng cấp bản ghi VIETQR lên GDT/HYBRID
-    if ((provider === 'hybrid' || provider === 'gdt') && source === 'VIETQR') return null;
+    // Chỉ tự nâng cấp bản ghi VIETQR cũ khi chưa có tình trạng hoạt động thuế
+    if (
+      (provider === 'hybrid' || provider === 'gdt') &&
+      source === 'VIETQR' &&
+      d.mucDoRuiRo === 'CHUA_XAC_THUC'
+    ) {
+      return null;
+    }
 
     return {
       ok: true,

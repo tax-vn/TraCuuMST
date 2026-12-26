@@ -817,22 +817,31 @@ export default function App() {
 
       {/* Nội dung chính */}
       <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
-        {/* Thông báo Chế độ Demo mềm mại, cho phép chuyển sang Worker thực ngay */}
+        {/* Thông báo Chế độ Demo mềm mại, cho phép chuyển sang tra cứu dữ liệu thực ngay */}
         {settings.demoMode && (
           <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-blue-950">
             <div className="flex items-center gap-2">
               <Info className="w-4 h-4 text-blue-700 shrink-0" />
               <span>
-                Đang chạy <strong>Chế độ Demo dữ liệu mẫu</strong> (phù hợp xem trước chưa gắn Cloudflare Worker). Mọi tính năng kiểm tra Checksum, đối chiếu lệch tên, hàng đợi và xuất Excel đều hoạt động đầy đủ.
+                Đang chạy <strong>Chế độ Demo dữ liệu mẫu</strong>. Bạn có thể tắt Demo để tra dữ liệu thực tế ngay lập tức qua chế độ Đa nguồn trực tiếp (VietQR + Esgoo chống 429, không cần gắn Worker).
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
-            >
-              Kết nối Cloudflare Worker thực
-            </button>
+            <div className="flex items-center gap-3 self-start sm:self-center shrink-0">
+              <button
+                type="button"
+                onClick={() => handleUpdateSettings({ ...settings, demoMode: false })}
+                className="px-3 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer"
+              >
+                Tra dữ liệu thực ngay
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline whitespace-nowrap cursor-pointer"
+              >
+                Cài đặt nâng cao
+              </button>
+            </div>
           </div>
         )}
 

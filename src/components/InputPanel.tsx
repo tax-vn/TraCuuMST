@@ -219,9 +219,9 @@ export const InputPanel: React.FC<InputPanelProps> = ({
             <div className="inline-flex items-center p-1 bg-slate-100 rounded-md">
               {(
                 [
-                  { id: 'hybrid', label: 'Kết hợp (Khuyên dùng)' },
+                  { id: 'hybrid', label: 'Đa nguồn (Khuyên dùng)' },
+                  { id: 'vietqr', label: 'Nhanh trực tiếp' },
                   { id: 'gdt', label: 'Thuần GDT' },
-                  { id: 'vietqr', label: 'Nhanh VietQR' },
                 ] as Array<{ id: ProviderMode; label: string }>
               ).map((item) => (
                 <button
@@ -350,10 +350,10 @@ export const InputPanel: React.FC<InputPanelProps> = ({
 
             <span className="text-slate-500">
               {provider === 'vietqr'
-                ? 'VietQR: Nhanh, không cần CAPTCHA — luôn gắn nhãn Chưa xác thực thuế.'
+                ? 'Nhanh trực tiếp: VietQR + Esgoo chạy thẳng trên trình duyệt (không CAPTCHA, tự chống 429).'
                 : provider === 'gdt'
-                  ? 'GDT: Tra trực tiếp cổng Tổng cục Thuế lấy tình trạng hoạt động pháp lý.'
-                  : 'Kết hợp: Lấy trạng thái GDT chính thức + tự bổ sung địa chỉ từ VietQR.'}
+                  ? 'Thuần GDT: Gọi trực tiếp cổng tracuunnt.gdt.gov.vn qua Worker (tự dự phòng nếu bị chặn IP).'
+                  : 'Đa nguồn: Ưu tiên VietQR (có trạng thái Cục Thuế + CCCD 12 số) + tự chuyển Esgoo chống 429, không cần Worker.'}
             </span>
           </div>
         </div>

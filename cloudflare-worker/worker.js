@@ -11,6 +11,7 @@
 
 const GDT_BASE = 'https://tracuunnt.gdt.gov.vn/tcnnt';
 const VIETQR_BASE = 'https://api.vietqr.io/v2/business';
+const ESGOO_BASE = 'https://esgoo.net/api-mst';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 const BROWSER_UA =
@@ -371,6 +372,16 @@ async function handleGdtSession(url, corsHeaders) {
 
     const cookieHeader = extractCookieHeader(initRes.headers);
     const initHtml = await initRes.text();
+    if (/request rejected|the requested url was rejected/i.test(initHtml)) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Tường lửa cổng GDT đang từ chối IP máy chủ Cloudflare (WAF Request Rejected).',
+        },
+        503,
+        corsHeaders,
+      );
+    }
     const formMeta = extractGdtFormMeta(initHtml, pageUrl, captchaBaseUrl);
 
     const cap = await fetchGdtCaptchaPayload(
@@ -769,6 +780,18 @@ async function lookupGdt(mst, entityType, env) {
 
     cookieHeader = extractCookieHeader(initRes.headers);
     const initHtml = await initRes.text();
+    if (/request rejected|the requested url was rejected/i.test(initHtml)) {
+      return {
+        ...buildEmptyResult({
+          ok: false,
+          source: 'GDT',
+          mst,
+          mucDoRuiRo: 'CHUA_XAC_THUC',
+          warning: 'Tường lửa cổng GDT đang từ chối IP máy chủ Cloudflare (WAF Request Rejected).',
+        }),
+        httpStatus: 503,
+      };
+    }
     formMeta = extractGdtFormMeta(initHtml, pageUrl, captchaBaseUrl);
   } catch (err) {
     return {
@@ -1631,7 +1654,7 @@ function extractFieldFromDetailHtml(html, labels) {
 }
 
 /* ============================================================================
- * NGUỒN MIỄN PHÍ VIETQR BUSINESS API
+ * NGUỒN MIỄN PHÍ VIETQR BUSINESS API + DỰ PHÒNG ESGOO CHỐNG 429
  * ========================================================================== */
 
 async function lookupVietQR(mst) {
@@ -1650,6 +1673,12 @@ async function lookupVietQR(mst) {
 
     if (!res.ok) {
       const is429 = res.status === 429;
+      if (is429) {
+        const esFallback = await lookupEsgoo(mst);
+        if (esFallback.ok && esFallback.found) {
+          return esFallback;
+        }
+      }
       const retryAfterSec = is429
         ? parseRetryAfterSeconds('', res.headers.get('retry-after'), 30)
         : 0;
@@ -1671,6 +1700,12 @@ async function lookupVietQR(mst) {
     const json = await res.json();
     if (json?.code === '00' && json?.data) {
       const d = json.data;
+      const tinhTrangGoc = String(d.status || '').trim();
+      const mucDoRuiRo = classifyGdtStatus(tinhTrangGoc);
+      const updatedIso = String(json?.metadata?.updatedAt || '').trim();
+      const isoMatch = updatedIso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const ngayThayDoi = isoMatch ? `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}` : '';
+
       return {
         ok: true,
         found: true,
@@ -1682,14 +1717,14 @@ async function lookupVietQR(mst) {
         diaChi: String(d.address || '').trim(),
         nguoiDaiDien: '',
         coQuanThue: '',
-        ngayThayDoiThongTin: '',
-        tinhTrangGoc: '',
-        // BẮT BUỘC CHUA_XAC_THUC — tuyệt đối không tự gắn nhãn HOAT_DONG từ VietQR
-        mucDoRuiRo: 'CHUA_XAC_THUC',
+        ngayThayDoiThongTin: ngayThayDoi,
+        tinhTrangGoc,
+        mucDoRuiRo,
         captchaAttempts: 0,
         fetchedAt: new Date().toISOString(),
-        warning:
-          'Dữ liệu từ VietQR chưa bao gồm trạng thái hoạt động thuế từ Tổng cục Thuế.',
+        warning: tinhTrangGoc
+          ? String(json?.metadata?.disclaimer || '').trim()
+          : 'Dữ liệu từ VietQR chưa bao gồm dòng trạng thái hoạt động từ Tổng cục Thuế.',
       };
     }
 
@@ -1702,12 +1737,91 @@ async function lookupVietQR(mst) {
       warning: '',
     });
   } catch (err) {
+    const esFallback = await lookupEsgoo(mst);
+    if (esFallback.ok && esFallback.found) {
+      return esFallback;
+    }
     return buildEmptyResult({
       ok: false,
       source: 'VIETQR',
       mst,
       mucDoRuiRo: 'CHUA_XAC_THUC',
       warning: `Không thể gọi VietQR API (${err?.name === 'AbortError' ? 'quá thời gian 8 giây' : 'lỗi mạng'}).`,
+    });
+  }
+}
+
+async function lookupEsgoo(mst) {
+  try {
+    const res = await fetchWithTimeout(
+      `${ESGOO_BASE}/${encodeURIComponent(mst)}.htm`,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Accept: 'application/json',
+        },
+      },
+      8000,
+    );
+    if (!res.ok) {
+      return buildEmptyResult({
+        ok: false,
+        source: 'VIETQR',
+        mst,
+        mucDoRuiRo: 'CHUA_XAC_THUC',
+        warning: `Esgoo API phản hồi lỗi HTTP ${res.status}.`,
+      });
+    }
+    const json = await res.json();
+    if (json?.error === 0 && json.data && !Array.isArray(json.data)) {
+      const d = json.data;
+      const ten = String(d.ten || '').trim();
+      const dc = String(d.dc || '').trim();
+      const daidien = d.daidien && d.daidien !== 'null' ? String(d.daidien).trim() : '';
+      const tinhtrang = d.tinhtrang && d.tinhtrang !== 'null' ? String(d.tinhtrang).trim() : '';
+      const hoatdong = String(d.hoatdong || '').trim();
+      const isoMatch = !hoatdong.startsWith('1970-01-01') ? hoatdong.match(/^(\d{4})-(\d{2})-(\d{2})/) : null;
+      const ngayThayDoi = isoMatch ? `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}` : '';
+
+      if (ten || dc) {
+        return {
+          ok: true,
+          found: true,
+          source: 'VIETQR',
+          mst: String(d.mst || mst).trim(),
+          tenChinhThuc: ten,
+          tenQuocTe: '',
+          tenVietTat: '',
+          diaChi: dc,
+          nguoiDaiDien: daidien,
+          coQuanThue: '',
+          ngayThayDoiThongTin: ngayThayDoi,
+          tinhTrangGoc: tinhtrang,
+          mucDoRuiRo: classifyGdtStatus(tinhtrang),
+          captchaAttempts: 0,
+          fetchedAt: new Date().toISOString(),
+          warning: tinhtrang
+            ? 'Nguồn dự phòng Esgoo (kích hoạt tự động khi VietQR/GDT giới hạn tần suất).'
+            : 'Nguồn dự phòng Esgoo — chưa có dòng trạng thái thuế chi tiết.',
+        };
+      }
+    }
+    return buildEmptyResult({
+      ok: true,
+      found: false,
+      source: 'VIETQR',
+      mst,
+      mucDoRuiRo: 'KHONG_TIM_THAY',
+      warning: '',
+    });
+  } catch {
+    return buildEmptyResult({
+      ok: false,
+      source: 'VIETQR',
+      mst,
+      mucDoRuiRo: 'CHUA_XAC_THUC',
+      warning: 'Không thể kết nối nguồn dự phòng Esgoo.',
     });
   }
 }

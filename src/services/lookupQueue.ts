@@ -114,17 +114,17 @@ export class LookupQueueEngine {
     this.startedAt = Date.now();
     this.currentMst = '';
 
-    const isVietQrOnly = settings.provider === 'vietqr';
+    const isDirectMultiSource = settings.provider === 'vietqr' || settings.provider === 'hybrid';
     const concurrency = settings.demoMode
       ? 2
-      : isVietQrOnly
-        ? Math.min(Math.max(settings.vietqrConcurrency, 1), 3)
+      : isDirectMultiSource
+        ? 1
         : Math.min(Math.max(settings.gdtConcurrency, 1), 2);
 
     const delayBetweenMs = settings.demoMode
       ? 120
-      : isVietQrOnly
-        ? Math.max(settings.vietqrDelayMs, 350)
+      : isDirectMultiSource
+        ? Math.min(Math.max(settings.vietqrDelayMs, 250), 1500)
         : Math.max(settings.gdtDelayMs, 1200);
 
     const emitProgress = () => {
@@ -278,8 +278,9 @@ export class LookupQueueEngine {
 
             const resumeAt = Date.now() + retryAfterMs;
 
-            // Nếu gặp giới hạn tốc độ 429 -> giãn lịch cho toàn bộ hàng đợi để tránh bị chặn IP
-            if (isRateLimit) {
+            // Chỉ giãn lịch toàn bộ hàng đợi nếu lỗi 429 ảnh hưởng toàn cục (cooldownScope === 'all')
+            // Nếu chỉ riêng 1 mã CCCD chờ VietQR hồi quota -> đẩy riêng mã đó xuống cuối hàng đợi để các MST doanh nghiệp vẫn chạy qua Esgoo tức thì
+            if (isRateLimit && err.cooldownScope !== 'task') {
               for (const queued of this.queue) {
                 if (queued.notBefore < resumeAt) {
                   queued.notBefore = resumeAt;
