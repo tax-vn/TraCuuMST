@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { EffectivePermissions, MemberPermissionRecord } from '../types';
 import { auth, signInWithGooglePopup, signOutFromFirebase } from '../services/firebase';
-import { ensureUserProfile } from '../services/cloudSyncService';
+import { ensureUserProfile, resetUserProfileCache } from '../services/cloudSyncService';
 import { subscribeOwnPermission } from '../services/permissionsService';
 import { isPrimaryAdminEmail } from '../utils/contactMasker';
 
@@ -135,6 +135,7 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const signOutGoogle = useCallback(async (): Promise<void> => {
     setAuthError('');
     setMemberRecord(null);
+    resetUserProfileCache();
     await signOutFromFirebase();
   }, []);
 

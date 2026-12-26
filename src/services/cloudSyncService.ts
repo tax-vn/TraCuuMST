@@ -71,6 +71,32 @@ export interface CloudSessionSummary {
  * ========================================================================== */
 
 const profileReadyMap = new Map<string, Promise<void>>();
+const settingsWriteQueue = new Map<string, Promise<void>>();
+const cacheWriteQueue = new Map<string, Promise<void>>();
+
+function enqueueSerialized(
+  queueMap: Map<string, Promise<void>>,
+  key: string,
+  fn: () => Promise<void>,
+): Promise<void> {
+  const prev = queueMap.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const tracked = next.finally(() => {
+    if (queueMap.get(key) === tracked) {
+      queueMap.delete(key);
+    }
+  });
+  queueMap.set(key, tracked);
+  return tracked;
+}
+
+export function resetUserProfileCache(uid?: string): void {
+  if (uid) {
+    profileReadyMap.delete(uid);
+  } else {
+    profileReadyMap.clear();
+  }
+}
 
 async function waitForUserProfile(uid: string): Promise<void> {
   const pending = profileReadyMap.get(uid);
@@ -82,6 +108,12 @@ async function waitForUserProfile(uid: string): Promise<void> {
 export async function ensureUserProfile(user: User): Promise<void> {
   const uid = user.uid;
   if (!VALID_ID_REGEX.test(uid)) return;
+
+  // Chống race condition khi onAuthStateChanged và signInWithGoogle cùng gọi song song
+  const existingTask = profileReadyMap.get(uid);
+  if (existingTask) {
+    return existingTask;
+  }
 
   const task = (async () => {
     const path = `users/${uid}`;
@@ -177,21 +209,23 @@ export async function saveCloudSettings(uid: string, settings: AppSettings): Pro
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    await waitForUserProfile(uid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ownerId: uid,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, mutableFields);
+  return enqueueSerialized(settingsWriteQueue, uid, async () => {
+    try {
+      await waitForUserProfile(uid);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          ownerId: uid,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, mutableFields);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  });
 }
 
 /* ============================================================================
@@ -294,22 +328,24 @@ export async function saveCloudCachedMst(
     updatedAt: serverTimestamp(),
   };
 
-  try {
-    await waitForUserProfile(uid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        ownerId: uid,
-        mst,
-        ...mutableFields,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, mutableFields);
+  return enqueueSerialized(cacheWriteQueue, `${uid}:${mst}`, async () => {
+    try {
+      await waitForUserProfile(uid);
+      const snap = await getDoc(ref);
+      if (!snap.exists()) {
+        await setDoc(ref, {
+          ownerId: uid,
+          mst,
+          ...mutableFields,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(ref, mutableFields);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  });
 }
 
 export async function pullRecentCloudCache(
