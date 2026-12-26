@@ -28,6 +28,8 @@ export interface TaxLookupResult {
   diaChi: string;
   nguoiDaiDien: string;
   coQuanThue: string;
+  ngayDangKy?: string;
+  loaiHinh?: string;
   ngayThayDoiThongTin: string;
   tinhTrangGoc: string;
   mucDoRuiRo: RiskLevel;

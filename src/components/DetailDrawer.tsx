@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BatchRow, RiskLevel } from '../types';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
+import { formatRegistrationDate, resolveBusinessType } from '../utils/enterpriseClassifier';
 
 interface DetailDrawerProps {
   row: BatchRow | null;
@@ -69,17 +70,23 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
   const resolvedCoQuanThue = res?.found
     ? resolveTaxAuthority(res.mst || row.mstChuan, res.diaChi, res.coQuanThue)
     : res?.coQuanThue || '';
+  const resolvedLoaiHinh = res?.found
+    ? resolveBusinessType(res.tenChinhThuc, row.entityType, res.mst || row.mstChuan, res.loaiHinh)
+    : '';
+  const resolvedNgayDangKy = formatRegistrationDate(res?.ngayDangKy);
 
   const handleCopyAll = async () => {
     const lines = [
       `MST chuẩn: ${row.mstChuan || row.mstGoc}`,
       res?.mst && res.mst !== row.mstChuan ? `MST cá nhân GDT: ${res.mst}` : '',
       `Tên chính thức: ${res?.tenChinhThuc || '—'}`,
+      `Loại hình doanh nghiệp: ${resolvedLoaiHinh || '—'}`,
       res?.tenQuocTe ? `Tên quốc tế: ${res.tenQuocTe}` : '',
       res?.tenVietTat ? `Tên viết tắt: ${res.tenVietTat}` : '',
+      `Người đại diện pháp luật: ${res?.nguoiDaiDien || '—'}`,
+      `Ngày đăng ký: ${resolvedNgayDangKy || '—'}`,
       `Địa chỉ trụ sở: ${res?.diaChi || '—'}`,
-      `Người đại diện: ${res?.nguoiDaiDien || '—'}`,
-      `Cơ quan thuế: ${resolvedCoQuanThue || '—'}`,
+      `Cơ quan thuế (Thuế cơ sở): ${resolvedCoQuanThue || '—'}`,
       `Ngày thay đổi thông tin: ${res?.ngayThayDoiThongTin || '—'}`,
       `Nguyên văn trạng thái GDT: ${res?.tinhTrangGoc || '—'}`,
     ]
@@ -105,12 +112,14 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
       label: 'Phân loại đối tượng',
       value: row.entityType === 'cn' ? 'Cá nhân (CCCD 12 số)' : 'Doanh nghiệp / Chi nhánh',
     },
+    { label: 'Loại hình doanh nghiệp', value: resolvedLoaiHinh || '—' },
     { label: 'Tên chính thức', value: res?.tenChinhThuc || '—' },
     { label: 'Tên quốc tế', value: res?.tenQuocTe || '—' },
     { label: 'Tên viết tắt', value: res?.tenVietTat || '—' },
     { label: 'Người đại diện pháp luật', value: res?.nguoiDaiDien || '—' },
+    { label: 'Ngày đăng ký', value: resolvedNgayDangKy || '—', mono: true },
     { label: 'Địa chỉ trụ sở', value: res?.diaChi || '—' },
-    { label: 'Cơ quan thuế quản lý', value: resolvedCoQuanThue || '—' },
+    { label: 'Cơ quan thuế (Thuế cơ sở)', value: resolvedCoQuanThue || '—' },
     {
       label: 'Ngày thay đổi thông tin gần nhất',
       value: res?.ngayThayDoiThongTin || '—',

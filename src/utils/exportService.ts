@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { BatchRow, MisaObjectType, RiskLevel } from '../types';
 import { resolveTaxAuthority } from './taxAuthorityResolver';
+import { formatRegistrationDate, resolveBusinessType } from './enterpriseClassifier';
 
 export interface ExportOptions {
   mode: 'append' | 'report3Sheets';
@@ -106,10 +107,12 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       'MST chuẩn',
       'Kiểm tra cấu trúc',
       'Tên chính thức (Thuế/VietQR)',
+      'Loại hình doanh nghiệp',
+      'Người đại diện pháp luật',
+      'Ngày đăng ký',
       'Đối chiếu tên gốc',
       'Địa chỉ trụ sở',
-      'Cơ quan thuế quản lý',
-      'Người đại diện',
+      'Cơ quan thuế (Thuế cơ sở)',
       'Tình trạng GDT (Nguyên văn)',
       'Mức độ rủi ro',
       'Nguồn dữ liệu',
@@ -134,12 +137,21 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
               ? 'CCCD Cá nhân'
               : 'Hợp lệ',
         row.result?.tenChinhThuc || '',
+        row.result?.found
+          ? resolveBusinessType(
+              row.result.tenChinhThuc,
+              row.entityType,
+              row.result.mst || row.mstChuan,
+              row.result.loaiHinh,
+            )
+          : '',
+        row.result?.nguoiDaiDien || '',
+        formatRegistrationDate(row.result?.ngayDangKy),
         getNameMatchLabel(row),
         row.result?.diaChi || '',
         row.result?.found
           ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
           : row.result?.coQuanThue || '',
-        row.result?.nguoiDaiDien || '',
         row.result?.tinhTrangGoc || '',
         getRowRiskSummary(row),
         row.result ? (row.fromCache ? `${row.result.source} (Cache)` : row.result.source) : '',
@@ -174,10 +186,12 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
       18,
       20,
       40,
+      28,
+      22,
+      15,
       18,
       48,
       28,
-      22,
       36,
       24,
       16,
@@ -194,49 +208,52 @@ export function exportAccountingExcel(rows: BatchRow[], options: ExportOptions) 
   // --- Sheet 1: KetQua_TongHop ---
   const summaryHeader = [
     'STT',
-    'MST đầu vào',
     'MST chuẩn',
-    'Loại',
+    'Loại hình doanh nghiệp',
     'Kiểm tra cấu trúc',
-    'Tên công ty gốc',
     'Tên chính thức',
-    'Đối chiếu tên',
+    'Người đại diện pháp luật',
+    'Ngày đăng ký',
     'Địa chỉ trụ sở',
-    'Cơ quan thuế',
-    'Người đại diện',
+    'Cơ quan thuế (Thuế cơ sở)',
     'Ngày thay đổi TT',
     'Nguyên văn tình trạng GDT',
     'Mức độ rủi ro',
     'Nguồn dữ liệu',
     'Thời điểm tra cứu',
-    'Cảnh báo',
   ];
 
   const summaryRows = rows.map((row, idx) => [
     String(idx + 1),
-    row.mstGoc,
-    row.mstChuan,
-    row.entityType === 'cn' ? 'Cá nhân' : 'Doanh nghiệp',
+    row.mstChuan || row.mstGoc,
+    row.result?.found
+      ? resolveBusinessType(
+          row.result.tenChinhThuc,
+          row.entityType,
+          row.result.mst || row.mstChuan,
+          row.result.loaiHinh,
+        )
+      : row.entityType === 'cn'
+        ? 'Cá nhân nộp thuế'
+        : '',
     row.validationMessage,
-    row.tenCongTyGoc,
     row.result?.tenChinhThuc || '',
-    getNameMatchLabel(row),
+    row.result?.nguoiDaiDien || '',
+    formatRegistrationDate(row.result?.ngayDangKy),
     row.result?.diaChi || '',
     row.result?.found
       ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
       : row.result?.coQuanThue || '',
-    row.result?.nguoiDaiDien || '',
     row.result?.ngayThayDoiThongTin || '',
     row.result?.tinhTrangGoc || '',
     getRowRiskSummary(row),
     row.result ? (row.fromCache ? `${row.result.source} (Cache)` : row.result.source) : '',
     formatDateTimeVn(row.result?.fetchedAt),
-    row.result?.warning || row.errorMessage || '',
   ]);
 
   const wsSummary = XLSX.utils.aoa_to_sheet([summaryHeader, ...summaryRows]);
-  enforceTextColumns(wsSummary, [1, 2]); // MST đầu vào, MST chuẩn
-  setColumnWidths(wsSummary, [6, 18, 18, 14, 28, 34, 42, 18, 50, 28, 22, 16, 38, 24, 16, 18, 36]);
+  enforceTextColumns(wsSummary, [1]); // MST chuẩn
+  setColumnWidths(wsSummary, [6, 18, 28, 26, 42, 24, 15, 50, 28, 16, 38, 24, 16, 18]);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'KetQua_TongHop');
 
   // --- Sheet 2: CanhBao_RuiRo ---

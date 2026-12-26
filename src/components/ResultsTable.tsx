@@ -18,6 +18,7 @@ import {
 import type { BatchRow, KpiFilterKey, RiskLevel } from '../types';
 import { removeVietnameseAccents } from '../utils/nameMatcher';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
+import { formatRegistrationDate, resolveBusinessType } from '../utils/enterpriseClassifier';
 
 interface ResultsTableProps {
   rows: BatchRow[];
@@ -141,6 +142,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       const resolvedTaxAuth = row.result?.found
         ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
         : row.result?.coQuanThue || '';
+      const resolvedBizType = row.result?.found
+        ? resolveBusinessType(
+            row.result.tenChinhThuc,
+            row.entityType,
+            row.result.mst || row.mstChuan,
+            row.result.loaiHinh,
+          )
+        : '';
+      const resolvedRegDate = formatRegistrationDate(row.result?.ngayDangKy);
 
       const haystack = removeVietnameseAccents(
         [
@@ -149,7 +159,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           row.tenCongTyGoc,
           row.maDoiTuongGoc,
           row.result?.tenChinhThuc || '',
+          resolvedBizType,
           row.result?.nguoiDaiDien || '',
+          resolvedRegDate,
           row.result?.diaChi || '',
           resolvedTaxAuth,
           row.result?.tinhTrangGoc || '',
@@ -174,10 +186,22 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     const resolvedTaxAuth = row.result?.found
       ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
       : row.result?.coQuanThue || '';
+    const resolvedBizType = row.result?.found
+      ? resolveBusinessType(
+          row.result.tenChinhThuc,
+          row.entityType,
+          row.result.mst || row.mstChuan,
+          row.result.loaiHinh,
+        )
+      : '';
+    const resolvedRegDate = formatRegistrationDate(row.result?.ngayDangKy);
+
     const text = [
       `MST: ${row.mstChuan || row.mstGoc}`,
       row.result?.tenChinhThuc ? `Tên: ${row.result.tenChinhThuc}` : '',
+      resolvedBizType ? `Loại hình doanh nghiệp: ${resolvedBizType}` : '',
       row.result?.nguoiDaiDien ? `Người đại diện pháp luật: ${row.result.nguoiDaiDien}` : '',
+      resolvedRegDate ? `Ngày đăng ký: ${resolvedRegDate}` : '',
       row.result?.diaChi ? `Địa chỉ: ${row.result.diaChi}` : '',
       resolvedTaxAuth ? `Cơ quan thuế: ${resolvedTaxAuth}` : '',
       row.result?.tinhTrangGoc ? `Tình trạng GDT: ${row.result.tinhTrangGoc}` : '',
@@ -262,12 +286,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
               <th className="px-3 py-2.5 w-12 text-right whitespace-nowrap">STT</th>
-              <th className="px-3 py-2.5 min-w-[125px] whitespace-nowrap">MST đầu vào</th>
               <th className="px-3 py-2.5 min-w-[135px] whitespace-nowrap">MST chuẩn</th>
               <th className="px-3 py-2.5 min-w-[230px]">Tên chính thức</th>
-              <th className="px-3 py-2.5 min-w-[165px]">Người đại diện pháp luật</th>
+              <th className="px-3 py-2.5 min-w-[165px]">Loại hình doanh nghiệp</th>
+              <th className="px-3 py-2.5 min-w-[160px]">Người đại diện pháp luật</th>
+              <th className="px-3 py-2.5 min-w-[115px] whitespace-nowrap">Ngày đăng ký</th>
               <th className="px-3 py-2.5 min-w-[240px]">Địa chỉ trụ sở</th>
-              <th className="px-3 py-2.5 min-w-[175px]">Cơ quan thuế</th>
+              <th className="px-3 py-2.5 min-w-[185px]">Cơ quan thuế</th>
               <th className="px-3 py-2.5 min-w-[205px]">Tình trạng GDT & Rủi ro</th>
               <th className="px-3 py-2.5 min-w-[125px] whitespace-nowrap">Nguồn & Thời gian</th>
               <th className="px-3 py-2.5 w-24 text-right whitespace-nowrap">Thao tác</th>
@@ -277,7 +302,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <tbody className="divide-y divide-slate-200 text-xs">
             {visibleRows.length === 0 ? (
               <tr>
-                <td colSpan={10} className="px-6 py-12 text-center text-slate-500">
+                <td colSpan={11} className="px-6 py-12 text-center text-slate-500">
                   {rows.length === 0 ? (
                     <div className="space-y-1">
                       <p className="text-sm font-medium text-slate-700">
@@ -327,23 +352,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       {row.rowIndex}
                     </td>
 
-                    {/* MST đầu vào */}
-                    <td className="px-3 py-2.5">
-                      <div className="font-mono tabular-nums text-slate-700 break-all">
-                        {row.mstGoc || '—'}
-                      </div>
-                      {row.maDoiTuongGoc && (
-                        <div className="text-[11px] text-slate-500 mt-0.5 whitespace-normal break-words">
-                          {row.maDoiTuongGoc}
-                        </div>
-                      )}
-                      {row.isDuplicate && (
-                        <div className="text-[11px] text-slate-500 mt-0.5">
-                          Trùng dòng #{row.duplicateOfRow}
-                        </div>
-                      )}
-                    </td>
-
                     {/* MST chuẩn */}
                     <td className="px-3 py-2.5">
                       <div
@@ -351,7 +359,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           isInvalid ? 'text-red-700' : 'text-slate-900'
                         }`}
                       >
-                        {row.mstChuan || '—'}
+                        {row.mstChuan || row.mstGoc || '—'}
                       </div>
                       {row.validationStatus === 'CANH_BAO_BU_SO_0' && (
                         <div className="text-[11px] font-medium text-amber-800 mt-0.5 whitespace-normal break-words">
@@ -371,6 +379,16 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       {row.validationStatus === 'SAI_CAU_TRUC' && (
                         <div className="text-[11px] font-medium text-red-700 mt-0.5 whitespace-normal break-words">
                           Sai cấu trúc
+                        </div>
+                      )}
+                      {row.maDoiTuongGoc && (
+                        <div className="text-[11px] text-slate-500 mt-0.5 whitespace-normal break-words">
+                          {row.maDoiTuongGoc}
+                        </div>
+                      )}
+                      {row.isDuplicate && (
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          Trùng dòng #{row.duplicateOfRow}
                         </div>
                       )}
                     </td>
@@ -403,9 +421,28 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       )}
                     </td>
 
+                    {/* Loại hình doanh nghiệp */}
+                    <td className="px-3 py-2.5 text-slate-700 whitespace-normal break-words leading-snug">
+                      {(row.result?.found
+                        ? resolveBusinessType(
+                            row.result.tenChinhThuc,
+                            row.entityType,
+                            row.result.mst || row.mstChuan,
+                            row.result.loaiHinh,
+                          )
+                        : '') || <span className="text-slate-400">—</span>}
+                    </td>
+
                     {/* Người đại diện pháp luật */}
                     <td className="px-3 py-2.5 text-slate-800 whitespace-normal break-words leading-snug">
                       {row.result?.nguoiDaiDien || <span className="text-slate-400">—</span>}
+                    </td>
+
+                    {/* Ngày đăng ký */}
+                    <td className="px-3 py-2.5 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                      {formatRegistrationDate(row.result?.ngayDangKy) || (
+                        <span className="text-slate-400 font-sans">—</span>
+                      )}
                     </td>
 
                     {/* Địa chỉ trụ sở — KHÔNG truncate */}
@@ -413,7 +450,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                       {row.result?.diaChi || <span className="text-slate-400">—</span>}
                     </td>
 
-                    {/* Cơ quan thuế */}
+                    {/* Cơ quan thuế (theo Thuế cơ sở QĐ 1378/QĐ-CT) */}
                     <td className="px-3 py-2.5 text-slate-700 whitespace-normal break-words leading-snug">
                       {(row.result?.found
                         ? resolveTaxAuthority(

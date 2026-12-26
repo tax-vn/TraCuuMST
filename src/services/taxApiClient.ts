@@ -9,6 +9,7 @@ import { lookupDemoTaxResult } from '../data/demoData';
 import { solveCaptchaLocally } from '../utils/localCaptchaSolver';
 import { classifyTaxStatus, formatTaxDate } from '../utils/taxStatusClassifier';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
+import { formatRegistrationDate, resolveBusinessType } from '../utils/enterpriseClassifier';
 
 const SETTINGS_STORAGE_KEY = 'tracuums_pro_settings_v1';
 
@@ -430,6 +431,8 @@ async function fetchEsgooDirectFromBrowser(
           diaChi,
           nguoiDaiDien,
           coQuanThue: resolveTaxAuthority(resolvedMst, diaChi),
+          ngayDangKy: formatRegistrationDate(d.hoatdong),
+          loaiHinh: resolveBusinessType(tenChinhThuc, 'dn', resolvedMst),
           ngayThayDoiThongTin: ngayThayDoi,
           tinhTrangGoc,
           mucDoRuiRo,
@@ -505,6 +508,13 @@ async function fetchDirectMultiSourceCascade(params: {
                 diaChi: mergedDiaChi,
                 nguoiDaiDien: vq.nguoiDaiDien || es.nguoiDaiDien,
                 coQuanThue: resolveTaxAuthority(vq.mst || mst, mergedDiaChi, vq.coQuanThue || es.coQuanThue),
+                ngayDangKy: vq.ngayDangKy || es.ngayDangKy || '',
+                loaiHinh: resolveBusinessType(
+                  vq.tenChinhThuc || es.tenChinhThuc,
+                  entityType,
+                  vq.mst || mst,
+                  vq.loaiHinh || es.loaiHinh,
+                ),
                 tinhTrangGoc: mergedStatus,
                 mucDoRuiRo: classifyTaxStatus(mergedStatus),
                 ngayThayDoiThongTin: vq.ngayThayDoiThongTin || es.ngayThayDoiThongTin,
@@ -743,7 +753,8 @@ export async function fetchTaxLookup(params: {
 }
 
 /**
- * Bổ sung Người đại diện pháp luật từ Worker (/api/enrich-company) & tự điền Cơ quan thuế theo địa bàn nếu còn trống.
+ * Bổ sung Người đại diện pháp luật, Ngày đăng ký, Loại hình doanh nghiệp từ Worker (/api/enrich-company)
+ * & chuẩn hóa Cơ quan thuế theo mô hình Thuế cơ sở (QĐ 1378/QĐ-CT).
  */
 async function enrichRepresentativeIfNeeded(
   result: TaxLookupResult,
@@ -756,13 +767,17 @@ async function enrichRepresentativeIfNeeded(
 
   let nguoiDaiDien = result.nguoiDaiDien;
   let diaChi = result.diaChi;
+  let ngayDangKy = formatRegistrationDate(result.ngayDangKy);
+  let explicitLoaiHinh = cleanField(result.loaiHinh);
 
-  if (!nguoiDaiDien && entityType === 'dn' && baseUrl) {
+  if ((!nguoiDaiDien || !ngayDangKy || !explicitLoaiHinh) && entityType === 'dn' && baseUrl) {
     try {
       const enrichRes = await fetchJsonWithTimeout<{
         ok?: boolean;
         nguoiDaiDien?: string;
         diaChi?: string;
+        ngayDangKy?: string;
+        loaiHinh?: string;
       }>(
         `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(result.mst || mst)}`,
         {
@@ -773,21 +788,27 @@ async function enrichRepresentativeIfNeeded(
         signal,
       );
       if (enrichRes.ok && enrichRes.data?.ok) {
-        nguoiDaiDien = cleanField(enrichRes.data.nguoiDaiDien) || nguoiDaiDien;
+        nguoiDaiDien = nguoiDaiDien || cleanField(enrichRes.data.nguoiDaiDien);
         diaChi = diaChi || cleanField(enrichRes.data.diaChi);
+        ngayDangKy = ngayDangKy || formatRegistrationDate(enrichRes.data.ngayDangKy);
+        explicitLoaiHinh = explicitLoaiHinh || cleanField(enrichRes.data.loaiHinh);
       }
     } catch {
       // Không chặn luồng chính nếu Worker chưa cập nhật route /api/enrich-company
     }
   }
 
-  const coQuanThue = resolveTaxAuthority(result.mst || mst, diaChi, result.coQuanThue);
+  const resolvedMst = result.mst || mst;
+  const coQuanThue = resolveTaxAuthority(resolvedMst, diaChi, result.coQuanThue);
+  const loaiHinh = resolveBusinessType(result.tenChinhThuc, entityType, resolvedMst, explicitLoaiHinh);
 
   return {
     ...result,
     nguoiDaiDien,
     diaChi,
     coQuanThue,
+    ngayDangKy,
+    loaiHinh,
   };
 }
 

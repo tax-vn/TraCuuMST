@@ -240,6 +240,8 @@ export async function getCloudCachedMst(
       diaChi: clampStr(d.diaChi, 500),
       nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
       coQuanThue: clampStr(d.coQuanThue, 200),
+      ngayDangKy: clampStr(d.ngayDangKy, 40),
+      loaiHinh: clampStr(d.loaiHinh, 120),
       ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
       tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
       mucDoRuiRo: safeEnum<RiskLevel>(
@@ -276,6 +278,8 @@ export async function saveCloudCachedMst(
     diaChi: clampStr(result.diaChi, 500),
     nguoiDaiDien: clampStr(result.nguoiDaiDien, 150),
     coQuanThue: clampStr(result.coQuanThue, 200),
+    ngayDangKy: clampStr(result.ngayDangKy, 40),
+    loaiHinh: clampStr(result.loaiHinh, 120),
     ngayThayDoiThongTin: clampStr(result.ngayThayDoiThongTin, 40),
     tinhTrangGoc: clampStr(result.tinhTrangGoc, 300),
     mucDoRuiRo: safeEnum<RiskLevel>(
@@ -339,6 +343,8 @@ export async function pullRecentCloudCache(
           diaChi: clampStr(d.diaChi, 500),
           nguoiDaiDien: clampStr(d.nguoiDaiDien, 150),
           coQuanThue: clampStr(d.coQuanThue, 200),
+          ngayDangKy: clampStr(d.ngayDangKy, 40),
+          loaiHinh: clampStr(d.loaiHinh, 120),
           ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
           tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
           mucDoRuiRo: safeEnum<RiskLevel>(
@@ -453,6 +459,8 @@ export async function saveCloudLookupSession(
         resultDiaChi: clampStr(r.result?.diaChi || '', 500),
         resultNguoiDaiDien: clampStr(r.result?.nguoiDaiDien || '', 150),
         resultCoQuanThue: clampStr(r.result?.coQuanThue || '', 200),
+        resultNgayDangKy: clampStr(r.result?.ngayDangKy || '', 40),
+        resultLoaiHinh: clampStr(r.result?.loaiHinh || '', 120),
         resultNgayThayDoi: clampStr(r.result?.ngayThayDoiThongTin || '', 40),
         resultTinhTrangGoc: clampStr(r.result?.tinhTrangGoc || '', 300),
         resultMucDoRuiRo: clampStr(r.result?.mucDoRuiRo || '', 24),
@@ -565,6 +573,8 @@ export async function loadCloudSessionRows(uid: string, sessionId: string): Prom
               diaChi: String(d.resultDiaChi || ''),
               nguoiDaiDien: String(d.resultNguoiDaiDien || ''),
               coQuanThue: String(d.resultCoQuanThue || ''),
+              ngayDangKy: String(d.resultNgayDangKy || ''),
+              loaiHinh: String(d.resultLoaiHinh || ''),
               ngayThayDoiThongTin: String(d.resultNgayThayDoi || ''),
               tinhTrangGoc: String(d.resultTinhTrangGoc || ''),
               mucDoRuiRo: safeEnum<RiskLevel>(

@@ -1801,14 +1801,14 @@ async function lookupEsgoo(mst) {
           diaChi: dc,
           nguoiDaiDien: daidien,
           coQuanThue: '',
+          ngayDangKy: ngayThayDoi,
+          loaiHinh: '',
           ngayThayDoiThongTin: ngayThayDoi,
           tinhTrangGoc: tinhtrang,
           mucDoRuiRo: classifyGdtStatus(tinhtrang),
           captchaAttempts: 0,
           fetchedAt: new Date().toISOString(),
-          warning: tinhtrang
-            ? 'Nguồn dự phòng Esgoo (kích hoạt tự động khi VietQR/GDT giới hạn tần suất).'
-            : 'Nguồn dự phòng Esgoo — chưa có dòng trạng thái thuế chi tiết.',
+          warning: '',
         };
       }
     }
@@ -1832,7 +1832,7 @@ async function lookupEsgoo(mst) {
 }
 
 /* ============================================================================
- * BỔ SUNG NGƯỜI ĐẠI DIỆN PHÁP LUẬT (/api/enrich-company)
+ * BỔ SUNG NGƯỜI ĐẠI DIỆN PHÁP LUẬT, NGÀY ĐĂNG KÝ & LOẠI HÌNH (/api/enrich-company)
  * ========================================================================== */
 
 async function handleEnrichCompany(url, corsHeaders) {
@@ -1841,6 +1841,14 @@ async function handleEnrichCompany(url, corsHeaders) {
   if (!cleanMst) {
     return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
   }
+
+  const emptyPayload = {
+    ok: true,
+    nguoiDaiDien: '',
+    diaChi: '',
+    ngayDangKy: '',
+    loaiHinh: '',
+  };
 
   try {
     const searchRes = await fetchWithTimeout(
@@ -1855,7 +1863,7 @@ async function handleEnrichCompany(url, corsHeaders) {
       5000,
     );
     if (!searchRes.ok) {
-      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+      return jsonResponse(emptyPayload, 200, corsHeaders);
     }
 
     const searchHtml = await searchRes.text();
@@ -1863,7 +1871,7 @@ async function handleEnrichCompany(url, corsHeaders) {
       /href=["'](https:\/\/www\.tratencongty\.com\/company\/[^"']+)["']/i,
     );
     if (!linkMatch || !linkMatch[1]) {
-      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+      return jsonResponse(emptyPayload, 200, corsHeaders);
     }
 
     const detailRes = await fetchWithTimeout(
@@ -1879,7 +1887,7 @@ async function handleEnrichCompany(url, corsHeaders) {
       5000,
     );
     if (!detailRes.ok) {
-      return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+      return jsonResponse(emptyPayload, 200, corsHeaders);
     }
 
     const detailHtml = await detailRes.text();
@@ -1904,20 +1912,32 @@ async function handleEnrichCompany(url, corsHeaders) {
       /Địa chỉ\s*:\s*([^:]{5,240}?)(?=\s+(?:Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|$))/i,
     );
 
+    const dateMatch =
+      mainSection.match(/Ngày cấp giấy phép\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i) ||
+      mainSection.match(/Ngày hoạt động\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+
+    const typeMatch = mainSection.match(
+      /Loại hình hoạt động\s*:\s*([^:]{3,100}?)(?=\s+(?:Mã số thuế|Địa chỉ|Đại diện pháp luật|Ngày cấp|Ngày hoạt động|$))/i,
+    );
+
     const nguoiDaiDien = repMatch ? repMatch[1].replace(/\s+/g, ' ').trim() : '';
     const diaChi = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const ngayDangKy = dateMatch ? dateMatch[1].trim() : '';
+    const loaiHinh = typeMatch ? typeMatch[1].replace(/\s+/g, ' ').trim() : '';
 
     return jsonResponse(
       {
         ok: true,
         nguoiDaiDien,
         diaChi,
+        ngayDangKy,
+        loaiHinh,
       },
       200,
       corsHeaders,
     );
   } catch {
-    return jsonResponse({ ok: true, nguoiDaiDien: '', diaChi: '' }, 200, corsHeaders);
+    return jsonResponse(emptyPayload, 200, corsHeaders);
   }
 }
 

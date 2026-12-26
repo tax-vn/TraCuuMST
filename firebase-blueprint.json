@@ -180,7 +180,17 @@
         "coQuanThue": {
           "type": "string",
           "maxLength": 200,
-          "description": "Managing tax authority."
+          "description": "Managing tax authority (Thuế cơ sở)."
+        },
+        "ngayDangKy": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Business registration / tax ID issue date."
+        },
+        "loaiHinh": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Business legal entity type."
         },
         "ngayThayDoiThongTin": {
           "type": "string",
@@ -238,6 +248,8 @@
         "diaChi",
         "nguoiDaiDien",
         "coQuanThue",
+        "ngayDangKy",
+        "loaiHinh",
         "ngayThayDoiThongTin",
         "tinhTrangGoc",
         "mucDoRuiRo",
@@ -459,7 +471,17 @@
         "resultCoQuanThue": {
           "type": "string",
           "maxLength": 200,
-          "description": "Tax authority from lookup."
+          "description": "Tax authority (Thuế cơ sở) from lookup."
+        },
+        "resultNgayDangKy": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Registration date from lookup."
+        },
+        "resultLoaiHinh": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Business type from lookup."
         },
         "resultNgayThayDoi": {
           "type": "string",
@@ -518,6 +540,8 @@
         "resultDiaChi",
         "resultNguoiDaiDien",
         "resultCoQuanThue",
+        "resultNgayDangKy",
+        "resultLoaiHinh",
         "resultNgayThayDoi",
         "resultTinhTrangGoc",
         "resultMucDoRuiRo",
