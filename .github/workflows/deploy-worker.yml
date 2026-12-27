@@ -1,0 +1,49 @@
+name: Tự động cập nhật Cloudflare Worker (TraCuuMST Pro)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'cloudflare-worker/**'
+      - 'wrangler.toml'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "cloudflare-worker"
+  cancel-in-progress: true
+
+jobs:
+  deploy-worker:
+    name: Triển khai cloudflare-worker/worker.js lên Cloudflare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tải mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Kiểm tra cú pháp worker.js
+        run: node --check cloudflare-worker/worker.js
+
+      - name: Kiểm tra cấu hình CLOUDFLARE_API_TOKEN
+        id: check_token
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -n "$CF_TOKEN" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "Chưa đặt Secret CLOUDFLARE_API_TOKEN trong GitHub Repo (Settings -> Secrets -> Actions). Nếu bạn đang dùng Cloudflare Workers Builds kết nối trực tiếp GitHub thì Cloudflare sẽ tự deploy qua wrangler.toml."
+          fi
+
+      - name: Triển khai tự động lên Cloudflare Workers
+        if: steps.check_token.outputs.has_token == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
