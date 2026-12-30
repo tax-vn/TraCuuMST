@@ -1,12 +1,17 @@
 /**
- * TraCuuMST Pro — Cloudflare Worker Backend Proxy
+ * TraCuuMST — Cloudflare Worker Backend Proxy
  * ES Module thuần chuẩn Web API (KHÔNG phụ thuộc thư viện Node.js).
  * Có thể sao chép trực tiếp vào Cloudflare Dashboard -> Workers -> Edit Code.
  *
- * Biến môi trường (Settings -> Variables & Secrets):
- * - GEMINI_API_KEY      : Khóa API Google AI Studio dùng gemini-2.5-flash giải CAPTCHA GDT
- * - ALLOWED_ORIGIN      : Tên miền Frontend GitHub Pages (VD: https://user.github.io), mặc định '*'
- * - CAPTCHA_SOLVER_URL  : (Tùy chọn - Ưu tiên 1) URL API giải CAPTCHA cục bộ (nhận POST { imageBase64 })
+ * Kiến trúc giải CAPTCHA Vision AI dự phòng 3 tầng (tự động chuyển mạch):
+ * - Tầng 0 (Tùy chọn)   : CAPTCHA_SOLVER_URL (Server OCR cục bộ, VD: FastAPI ddddocr)
+ * - Tầng 1 (Ưu tiên 1)  : Binding env.AI (Cloudflare Workers AI — 0 VNĐ, không cần API Key ngoài)
+ *                         Ghi đè model tùy chọn: CF_AI_VISION_MODELS
+ * - Tầng 2 (Dự phòng 1) : GROQ_API_KEY / GROQ_API_KEYS (Groq Vision API — 0 VNĐ, cực nhanh)
+ *                         Ghi đè model tùy chọn: GROQ_VISION_MODELS
+ * - Tầng 3 (Dự phòng 2) : GEMINI_API_KEY / GEMINI_API_KEYS (Google Gemini Vision API)
+ *                         Ghi đè model tùy chọn: GEMINI_VISION_MODELS
+ * - CORS                : ALLOWED_ORIGIN (mặc định '*')
  */
 
 const GDT_BASE = 'https://tracuunnt.gdt.gov.vn/tcnnt';
@@ -15,7 +20,28 @@ const ESGOO_BASE = 'https://esgoo.net/api-mst';
 const DKKD_ORIGIN = 'https://bocaodientu.dkkd.gov.vn';
 const DKKD_ANNOUNCEMENTS_URL =
   'https://bocaodientu.dkkd.gov.vn/egazette/Forms/Egazette/DefaultAnnouncements.aspx';
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const VISION_HTTP_TIMEOUT_MS = 12000;
+
+const CAPTCHA_PROMPT =
+  'Read the exact 5 alphanumeric characters in this CAPTCHA image. Return ONLY the 5 lowercase letters or digits. No spaces, no punctuation, no explanation, no reasoning.';
+
+const DEFAULT_CF_AI_VISION_MODELS = [
+  '@cf/google/gemma-4-26b-a4b-it',
+  '@cf/meta/llama-4-scout-17b-16e-instruct',
+  '@cf/meta/llama-3.2-11b-vision-instruct',
+];
+
+const DEFAULT_GROQ_VISION_MODELS = [
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+];
+
+const DEFAULT_GEMINI_VISION_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-helium',
+];
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -42,15 +68,39 @@ export default {
       );
     }
 
-    // Route 1: Kiểm tra kết nối & cấu hình Worker
+    // Route 1: Kiểm tra kết nối & cấu hình Worker (bao gồm 3-Tier Vision CAPTCHA Pipeline)
     if (pathname === '/api/health' && request.method === 'GET') {
+      const hasCustomSolver = Boolean(
+        env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
+      );
+      const hasWorkersAI = Boolean(env?.AI && typeof env.AI.run === 'function');
+      const groqKeys = collectGroqApiKeys(env);
+      const geminiKeys = collectGeminiApiKeys(env);
+      const hasGroqKey = groqKeys.length > 0;
+      const hasGeminiKey = geminiKeys.length > 0;
+      const visionTiers = [
+        ...(hasCustomSolver ? ['custom'] : []),
+        ...(hasWorkersAI ? ['workers-ai'] : []),
+        ...(hasGroqKey ? ['groq'] : []),
+        ...(hasGeminiKey ? ['gemini'] : []),
+      ];
+
       return jsonResponse(
         {
           ok: true,
-          hasGeminiKey: collectGeminiApiKeys(env).length > 0,
-          hasCustomSolver: Boolean(
-            env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
-          ),
+          hasCustomSolver,
+          hasWorkersAI,
+          hasGroqKey,
+          groqKeyCount: groqKeys.length,
+          hasGeminiKey,
+          geminiKeyCount: geminiKeys.length,
+          hasAnyVisionSolver: visionTiers.length > 0,
+          visionTiers,
+          visionModels: {
+            workersAi: getCfAiVisionModels(env),
+            groq: getGroqVisionModels(env),
+            gemini: getGeminiVisionModels(env),
+          },
           supportsLocalSession: true,
           supportsDkkdScan: true,
           supportsDkkdPdf: true,
@@ -173,10 +223,7 @@ async function handleTaxLookup(url, env, corsHeaders) {
   const entityType =
     digitsOnly.length === 12 ? 'cn' : entityParam === 'cn' ? 'cn' : 'dn';
 
-  const hasSolver = Boolean(
-    (env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim()) ||
-      (env?.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim()),
-  );
+  const hasSolver = hasAnyVisionCaptchaSolver(env);
 
   // Chế độ 3: Thuần VietQR (Nhanh, không cần CAPTCHA, luôn CHUA_XAC_THUC)
   if (provider === 'vietqr') {
@@ -196,7 +243,7 @@ async function handleTaxLookup(url, env, corsHeaders) {
           mst: cleanMst,
           mucDoRuiRo: 'CHUA_XAC_THUC',
           warning:
-            'Worker chưa cấu hình GEMINI_API_KEY hoặc CAPTCHA_SOLVER_URL nên không thể giải CAPTCHA cổng Tổng cục Thuế.',
+            'Worker chưa bật tầng giải CAPTCHA nào (Workers AI [ai], GROQ_API_KEY, GEMINI_API_KEY hoặc CAPTCHA_SOLVER_URL) nên không thể giải CAPTCHA cổng Tổng cục Thuế.',
         }),
         503,
         corsHeaders,
@@ -211,10 +258,10 @@ async function handleTaxLookup(url, env, corsHeaders) {
 
   // Chế độ 1: HYBRID (Mặc định — GDT lấy trạng thái chính thức + VietQR làm đầy địa chỉ/tên)
   if (!hasSolver) {
-    // Dự phòng an toàn khi chưa cấu hình GEMINI_API_KEY
+    // Dự phòng an toàn khi Worker chưa bật bất kỳ tầng Vision AI / OCR nào
     const vq = await lookupVietQR(cleanMst);
     vq.warning =
-      'Worker chưa cấu hình GEMINI_API_KEY để giải CAPTCHA GDT. Đã tạm dùng dữ liệu VietQR (Chưa xác thực trạng thái hoạt động thuế).';
+      'Worker chưa bật tầng giải CAPTCHA nào (Workers AI, Groq, Gemini hoặc Custom Solver). Đã tạm dùng dữ liệu VietQR (Chưa xác thực trạng thái hoạt động thuế).';
     return jsonResponse(vq, vq.ok ? 200 : 502, corsHeaders);
   }
 
@@ -895,8 +942,8 @@ async function lookupGdt(mst, entityType, env) {
       continue;
     }
 
-    // Bước 3: Giải CAPTCHA 2 tầng (Custom Solver -> Gemini Vision API)
-    const solved = await solveCaptchaTwoTier(imageBase64, imageMimeType, env);
+    // Bước 3: Giải CAPTCHA Vision AI dự phòng 3 tầng (Tầng 0 Custom -> Tầng 1 Workers AI -> Tầng 2 Groq -> Tầng 3 Gemini)
+    const solved = await solveCaptchaMultiTier(imageBase64, imageMimeType, env);
     if (solved.rateLimited) {
       return {
         ...buildEmptyResult({
@@ -1054,162 +1101,53 @@ async function lookupGdt(mst, entityType, env) {
 }
 
 /* ============================================================================
- * BỘ GIẢI CAPTCHA 2 TẦNG (Custom Solver -> Gemini 2.5 Flash)
+ * KIẾN TRÚC VISION AI DỰ PHÒNG 3 TẦNG GIẢI CAPTCHA (3-TIER VISION PIPELINE)
+ * Tầng 0 (Tùy chọn)   : env.CAPTCHA_SOLVER_URL (Server OCR cục bộ)
+ * Tầng 1 (Ưu tiên 1)  : Cloudflare Workers AI (env.AI.run — 0 VNĐ)
+ * Tầng 2 (Dự phòng 1) : Groq Vision API (0 VNĐ, siêu nhanh)
+ * Tầng 3 (Dự phòng 2) : Google Gemini Vision API (Flash)
  * ========================================================================== */
 
-async function solveCaptchaTwoTier(imageBase64, imageMimeType, env) {
-  // Ưu tiên 1: Server giải CAPTCHA cục bộ (VD: FastAPI ddddocr)
-  const customUrl = (env?.CAPTCHA_SOLVER_URL || '').trim();
-  if (customUrl) {
-    try {
-      const res = await fetchWithTimeout(
-        customUrl,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ imageBase64 }),
-        },
-        6000,
-      );
-      if (res.ok) {
-        const contentType = res.headers.get('content-type') || '';
-        let rawText = '';
-        if (contentType.includes('application/json')) {
-          const data = await res.json();
-          rawText = String(
-            data?.code ?? data?.text ?? data?.captcha ?? data?.result ?? '',
-          );
-        } else {
-          rawText = await res.text();
-        }
-        const cleaned = sanitizeCaptchaCode(rawText);
-        if (cleaned.length === 5) return { code: cleaned, error: '' };
-      }
-    } catch {
-      // Dự phòng sang Gemini Vision nếu server cục bộ không phản hồi
-    }
-  }
+function parseModelList(rawValue, defaultList) {
+  if (!rawValue || typeof rawValue !== 'string') return [...defaultList];
+  const parsed = rawValue
+    .split(/[,\n;]+/)
+    .map((m) => m.trim())
+    .filter(Boolean);
+  return parsed.length > 0 ? [...new Set(parsed)] : [...defaultList];
+}
 
-  // Ưu tiên 2: Gemini Vision API (hỗ trợ 1 hoặc nhiều key cách nhau dấu phẩy, hoặc GEMINI_API_KEY_2 / _3)
-  const geminiKeys = collectGeminiApiKeys(env);
-  if (geminiKeys.length === 0) {
-    return { code: '', error: 'Thiếu biến môi trường GEMINI_API_KEY trên Worker.', rateLimited: false, retryAfterSec: 0 };
-  }
+function getCfAiVisionModels(env) {
+  return parseModelList(env?.CF_AI_VISION_MODELS, DEFAULT_CF_AI_VISION_MODELS);
+}
 
-  const geminiModel = (env?.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim();
-  const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent`;
+function getGroqVisionModels(env) {
+  return parseModelList(env?.GROQ_VISION_MODELS, DEFAULT_GROQ_VISION_MODELS);
+}
 
-  let lastRateLimitError = '';
-  let minRetryAfterSec = 0;
+function getGeminiVisionModels(env) {
+  const custom = env?.GEMINI_VISION_MODELS || env?.GEMINI_MODEL || '';
+  return parseModelList(custom, DEFAULT_GEMINI_VISION_MODELS);
+}
 
-  for (let idx = 0; idx < geminiKeys.length; idx++) {
-    const geminiKey = geminiKeys[idx];
-    try {
-      const res = await fetchWithTimeout(
-        `${geminiEndpoint}?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: 'Read the exact 5 alphanumeric characters in this CAPTCHA image. Return ONLY the 5 characters in lowercase with no spaces, punctuation, or explanation.',
-                  },
-                  {
-                    inlineData: {
-                      mimeType: imageMimeType || 'image/png',
-                      data: imageBase64,
-                    },
-                  },
-                ],
-              },
-            ],
-            generationConfig: {
-              maxOutputTokens: 64,
-            },
-          }),
-        },
-        10000,
-      );
-
-      if (res.status === 429) {
-        let rawMsg = '';
-        try {
-          const errJson = await res.json();
-          rawMsg = String(errJson?.error?.message || '');
-        } catch {
-          // Bỏ qua lỗi đọc body
-        }
-        const retrySec = parseRetryAfterSeconds(rawMsg, res.headers.get('retry-after'));
-        if (minRetryAfterSec === 0 || (retrySec > 0 && retrySec < minRetryAfterSec)) {
-          minRetryAfterSec = retrySec;
-        }
-        lastRateLimitError = `Vượt giới hạn tốc độ Gemini Free Tier (15 lượt/phút). Vui lòng chờ khoảng ${retrySec} giây rồi thử lại.`;
-        // Nếu còn key dự phòng -> tự chuyển sang key kế tiếp ngay
-        if (idx < geminiKeys.length - 1) {
-          continue;
-        }
-        return {
-          code: '',
-          error: lastRateLimitError,
-          rateLimited: true,
-          retryAfterSec: minRetryAfterSec || 45,
-        };
-      }
-
-      if (!res.ok) {
-        let apiErr = `Gemini HTTP ${res.status}`;
-        try {
-          const errJson = await res.json();
-          const msg = errJson?.error?.message;
-          if (msg) apiErr = `Gemini HTTP ${res.status}: ${msg}`;
-        } catch {
-          // Bỏ qua lỗi đọc body
-        }
-        return { code: '', error: apiErr, rateLimited: false, retryAfterSec: 0 };
-      }
-
-      const json = await res.json();
-      const parts = json?.candidates?.[0]?.content?.parts || [];
-      const candidateText = parts
-        .filter((p) => !p?.thought && typeof p?.text === 'string')
-        .map((p) => p.text)
-        .join('');
-
-      const cleaned = sanitizeCaptchaCode(candidateText);
-      if (!cleaned) {
-        const reason = json?.candidates?.[0]?.finishReason || 'UNKNOWN';
-        return {
-          code: '',
-          error: `Gemini trả về rỗng (finishReason: ${reason}).`,
-          rateLimited: false,
-          retryAfterSec: 0,
-        };
-      }
-      return { code: cleaned, error: '', rateLimited: false, retryAfterSec: 0 };
-    } catch (err) {
-      return {
-        code: '',
-        error: `Không gọi được Gemini API (${err?.name === 'AbortError' ? 'timeout 10s' : 'lỗi mạng'}).`,
-        rateLimited: false,
-        retryAfterSec: 0,
-      };
-    }
-  }
-
-  return {
-    code: '',
-    error: lastRateLimitError || 'Không gọi được Gemini API.',
-    rateLimited: Boolean(lastRateLimitError),
-    retryAfterSec: minRetryAfterSec || 45,
-  };
+function collectGroqApiKeys(env) {
+  const raw = [
+    env?.GROQ_API_KEY,
+    env?.GROQ_API_KEYS,
+    env?.GROQ_API_KEY_2,
+    env?.GROQ_API_KEY_3,
+  ]
+    .filter(Boolean)
+    .flatMap((v) => String(v).split(/[,\n;]+/))
+    .map((k) => k.trim())
+    .filter(Boolean);
+  return [...new Set(raw)];
 }
 
 function collectGeminiApiKeys(env) {
   const raw = [
     env?.GEMINI_API_KEY,
+    env?.GEMINI_API_KEYS,
     env?.GEMINI_API_KEY_2,
     env?.GEMINI_API_KEY_3,
   ]
@@ -1218,6 +1156,486 @@ function collectGeminiApiKeys(env) {
     .map((k) => k.trim())
     .filter(Boolean);
   return [...new Set(raw)];
+}
+
+function hasAnyVisionCaptchaSolver(env) {
+  return Boolean(
+    (env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim()) ||
+      (env?.AI && typeof env.AI.run === 'function') ||
+      collectGroqApiKeys(env).length > 0 ||
+      collectGeminiApiKeys(env).length > 0,
+  );
+}
+
+/**
+ * Hậu xử lý dùng chung cho cả 3 tầng Vision AI:
+ * 1. Xóa khối suy luận <think>...</think> (Gemma 4 / Qwen 3.8 / Reasoning models).
+ * 2. Cắt markdown backticks, khoảng trắng, xuống dòng.
+ * 3. Lọc ký tự chữ & số thường; nếu model viết dài hơn 5 ký tự thì tìm chuỗi đúng 5 ký tự ở cuối.
+ * 4. Chỉ chấp nhận hợp lệ khi độ dài ĐÚNG BẰNG 5.
+ */
+function cleanCaptchaResult(rawText) {
+  if (!rawText) return '';
+  let text = String(rawText)
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    .replace(/```[a-zA-Z0-9_-]*\r?\n/g, ' ')
+    .replace(/```/g, ' ')
+    .replace(/`/g, ' ')
+    .trim();
+
+  if (!text) return '';
+
+  const compact = text.replace(/[^a-zA-Z0-9]/g, '').toLowerCase();
+  if (compact.length === 5) {
+    return compact;
+  }
+
+  if (compact.length > 5) {
+    const normalized = text.toLowerCase();
+    const matches = [...normalized.matchAll(/(?:^|[^a-z0-9])([a-z0-9]{5})(?=$|[^a-z0-9])/g)];
+    if (matches.length > 0) {
+      return matches[matches.length - 1][1];
+    }
+  }
+
+  return '';
+}
+
+function extractTextFromVisionResponse(result) {
+  if (!result) return '';
+  if (typeof result === 'string') return result;
+
+  if (typeof result.response === 'string') return result.response;
+  if (typeof result?.result?.response === 'string') return result.result.response;
+
+  const choiceContent = result?.choices?.[0]?.message?.content;
+  if (typeof choiceContent === 'string') return choiceContent;
+  if (Array.isArray(choiceContent)) {
+    return choiceContent
+      .map((part) => (typeof part === 'string' ? part : typeof part?.text === 'string' ? part.text : ''))
+      .join('');
+  }
+
+  if (typeof result.text === 'string') return result.text;
+  return '';
+}
+
+/**
+ * Tầng 0 (Tùy chọn): Server OCR cục bộ (VD: FastAPI ddddocr)
+ */
+async function solveWithCustomSolver(env, imageBase64) {
+  const customUrl = (env?.CAPTCHA_SOLVER_URL || '').trim();
+  if (!customUrl) {
+    return { ok: false, skipped: true, code: '', error: '' };
+  }
+
+  try {
+    const res = await fetchWithTimeout(
+      customUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64 }),
+      },
+      VISION_HTTP_TIMEOUT_MS,
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        skipped: false,
+        code: '',
+        error: `Custom Solver HTTP ${res.status}`,
+      };
+    }
+
+    const contentType = res.headers.get('content-type') || '';
+    let rawText = '';
+    if (contentType.includes('application/json')) {
+      const data = await res.json();
+      rawText = String(data?.code ?? data?.text ?? data?.captcha ?? data?.result ?? '');
+    } else {
+      rawText = await res.text();
+    }
+
+    const cleaned = cleanCaptchaResult(rawText);
+    if (cleaned.length === 5) {
+      return { ok: true, skipped: false, code: cleaned, provider: 'custom', model: customUrl, error: '' };
+    }
+    return {
+      ok: false,
+      skipped: false,
+      code: '',
+      error: `Custom Solver trả về không đủ 5 ký tự hợp lệ.`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      skipped: false,
+      code: '',
+      error: `Custom Solver lỗi (${err?.name === 'AbortError' ? 'timeout 12s' : 'network'}).`,
+    };
+  }
+}
+
+/**
+ * Tầng 1 (Ưu tiên số 1 — 0 VNĐ, không cần API Key ngoài): Cloudflare Workers AI (env.AI.run)
+ */
+async function solveWithWorkersAI(env, imageBase64, imageMimeType = 'image/png') {
+  if (!env?.AI || typeof env.AI.run !== 'function') {
+    return { ok: false, skipped: true, code: '', error: '', rateLimited: false, retryAfterSec: 0 };
+  }
+
+  const models = getCfAiVisionModels(env);
+  const mime = imageMimeType && imageMimeType !== 'image/svg+xml' ? imageMimeType : 'image/png';
+  const dataUri = `data:${mime};base64,${imageBase64}`;
+
+  let lastError = '';
+  let anyRateLimited = false;
+
+  for (const model of models) {
+    try {
+      const result = await env.AI.run(model, {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: CAPTCHA_PROMPT },
+              { type: 'image_url', image_url: { url: dataUri } },
+            ],
+          },
+        ],
+        temperature: 0,
+        max_tokens: 128,
+      });
+
+      const rawText = extractTextFromVisionResponse(result);
+      const cleaned = cleanCaptchaResult(rawText);
+      if (cleaned.length === 5) {
+        return {
+          ok: true,
+          skipped: false,
+          code: cleaned,
+          provider: 'workers-ai',
+          model,
+          error: '',
+          rateLimited: false,
+          retryAfterSec: 0,
+        };
+      }
+      lastError = `Workers AI (${model}) trả về không đúng 5 ký tự.`;
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      if (/429|rate limit|neurons|quota/i.test(msg)) {
+        anyRateLimited = true;
+      }
+      lastError = `Workers AI (${model}): ${msg.slice(0, 140) || 'lỗi gọi model'}`;
+    }
+  }
+
+  return {
+    ok: false,
+    skipped: false,
+    code: '',
+    error: lastError || 'Cloudflare Workers AI không giải được CAPTCHA.',
+    rateLimited: anyRateLimited,
+    retryAfterSec: anyRateLimited ? 20 : 0,
+  };
+}
+
+/**
+ * Tầng 2 (Dự phòng 1 — 0 VNĐ, siêu nhanh): Groq Vision API
+ */
+async function solveWithGroq(env, imageBase64, imageMimeType = 'image/png') {
+  const groqKeys = collectGroqApiKeys(env);
+  if (groqKeys.length === 0) {
+    return { ok: false, skipped: true, code: '', error: '', rateLimited: false, retryAfterSec: 0 };
+  }
+
+  const models = getGroqVisionModels(env);
+  const mime = imageMimeType && imageMimeType !== 'image/svg+xml' ? imageMimeType : 'image/png';
+  const dataUri = `data:${mime};base64,${imageBase64}`;
+
+  let lastError = '';
+  let anyRateLimited = false;
+  let minRetryAfterSec = 0;
+
+  for (const model of models) {
+    for (let idx = 0; idx < groqKeys.length; idx++) {
+      const apiKey = groqKeys[idx];
+      try {
+        const res = await fetchWithTimeout(
+          GROQ_CHAT_COMPLETIONS_URL,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: CAPTCHA_PROMPT },
+                    { type: 'image_url', image_url: { url: dataUri } },
+                  ],
+                },
+              ],
+              temperature: 0,
+              max_tokens: 128,
+            }),
+          },
+          VISION_HTTP_TIMEOUT_MS,
+        );
+
+        if (res.status === 429) {
+          anyRateLimited = true;
+          let rawMsg = '';
+          try {
+            const errJson = await res.json();
+            rawMsg = String(errJson?.error?.message || '');
+          } catch {
+            // ignore
+          }
+          const retrySec = parseRetryAfterSeconds(rawMsg, res.headers.get('retry-after'), 20);
+          if (minRetryAfterSec === 0 || (retrySec > 0 && retrySec < minRetryAfterSec)) {
+            minRetryAfterSec = retrySec;
+          }
+          lastError = `Groq (${model}) chạm giới hạn tốc độ (429).`;
+          continue;
+        }
+
+        if (!res.ok) {
+          let apiErr = `Groq HTTP ${res.status} (${model})`;
+          try {
+            const errJson = await res.json();
+            const msg = errJson?.error?.message;
+            if (msg) apiErr = `Groq HTTP ${res.status} (${model}): ${String(msg).slice(0, 120)}`;
+          } catch {
+            // ignore
+          }
+          lastError = apiErr;
+          // Lỗi 401/403 (key sai) -> thử key tiếp; lỗi 400/404 (model không hỗ trợ) -> nhảy sang model tiếp
+          if (res.status === 401 || res.status === 403) continue;
+          break;
+        }
+
+        const json = await res.json();
+        const rawText = extractTextFromVisionResponse(json);
+        const cleaned = cleanCaptchaResult(rawText);
+        if (cleaned.length === 5) {
+          return {
+            ok: true,
+            skipped: false,
+            code: cleaned,
+            provider: 'groq',
+            model,
+            error: '',
+            rateLimited: false,
+            retryAfterSec: 0,
+          };
+        }
+        lastError = `Groq (${model}) trả về không đúng 5 ký tự.`;
+        break;
+      } catch (err) {
+        lastError = `Groq (${model}) lỗi (${err?.name === 'AbortError' ? 'timeout 12s' : 'network'}).`;
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    skipped: false,
+    code: '',
+    error: lastError || 'Groq Vision API không giải được CAPTCHA.',
+    rateLimited: anyRateLimited,
+    retryAfterSec: minRetryAfterSec || (anyRateLimited ? 20 : 0),
+  };
+}
+
+/**
+ * Tầng 3 (Dự phòng cuối): Google Gemini Vision API (hỗ trợ nhiều key & nhiều model Flash)
+ */
+async function solveWithGemini(env, imageBase64, imageMimeType = 'image/png') {
+  const geminiKeys = collectGeminiApiKeys(env);
+  if (geminiKeys.length === 0) {
+    return { ok: false, skipped: true, code: '', error: '', rateLimited: false, retryAfterSec: 0 };
+  }
+
+  const models = getGeminiVisionModels(env);
+  const mime = imageMimeType && imageMimeType !== 'image/svg+xml' ? imageMimeType : 'image/png';
+
+  let lastError = '';
+  let anyRateLimited = false;
+  let minRetryAfterSec = 0;
+
+  for (const model of models) {
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+    for (let idx = 0; idx < geminiKeys.length; idx++) {
+      const geminiKey = geminiKeys[idx];
+      try {
+        const res = await fetchWithTimeout(
+          `${geminiEndpoint}?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: CAPTCHA_PROMPT },
+                    {
+                      inlineData: {
+                        mimeType: mime,
+                        data: imageBase64,
+                      },
+                    },
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0,
+                maxOutputTokens: 128,
+              },
+            }),
+          },
+          VISION_HTTP_TIMEOUT_MS,
+        );
+
+        if (res.status === 429) {
+          anyRateLimited = true;
+          let rawMsg = '';
+          try {
+            const errJson = await res.json();
+            rawMsg = String(errJson?.error?.message || '');
+          } catch {
+            // ignore
+          }
+          const retrySec = parseRetryAfterSeconds(rawMsg, res.headers.get('retry-after'), 45);
+          if (minRetryAfterSec === 0 || (retrySec > 0 && retrySec < minRetryAfterSec)) {
+            minRetryAfterSec = retrySec;
+          }
+          lastError = `Gemini (${model}) vượt giới hạn tốc độ (429).`;
+          continue;
+        }
+
+        if (!res.ok) {
+          let apiErr = `Gemini HTTP ${res.status} (${model})`;
+          try {
+            const errJson = await res.json();
+            const msg = errJson?.error?.message;
+            if (msg) apiErr = `Gemini HTTP ${res.status} (${model}): ${String(msg).slice(0, 120)}`;
+          } catch {
+            // ignore
+          }
+          lastError = apiErr;
+          if (res.status === 401 || res.status === 403) continue;
+          break;
+        }
+
+        const json = await res.json();
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        const candidateText = parts
+          .filter((p) => !p?.thought && typeof p?.text === 'string')
+          .map((p) => p.text)
+          .join('');
+
+        const cleaned = cleanCaptchaResult(candidateText);
+        if (cleaned.length === 5) {
+          return {
+            ok: true,
+            skipped: false,
+            code: cleaned,
+            provider: 'gemini',
+            model,
+            error: '',
+            rateLimited: false,
+            retryAfterSec: 0,
+          };
+        }
+        const reason = json?.candidates?.[0]?.finishReason || 'INVALID_LENGTH';
+        lastError = `Gemini (${model}) trả về không đủ 5 ký tự (${reason}).`;
+        break;
+      } catch (err) {
+        lastError = `Gemini (${model}) lỗi (${err?.name === 'AbortError' ? 'timeout 12s' : 'network'}).`;
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    skipped: false,
+    code: '',
+    error: lastError || 'Không gọi được Gemini API.',
+    rateLimited: anyRateLimited,
+    retryAfterSec: minRetryAfterSec || (anyRateLimited ? 45 : 0),
+  };
+}
+
+/**
+ * Bộ điều phối giải CAPTCHA dự phòng đa tầng tự động chuyển mạch:
+ * Tầng 0 (Custom OCR) -> Tầng 1 (Workers AI) -> Tầng 2 (Groq Vision) -> Tầng 3 (Gemini Vision)
+ */
+async function solveCaptchaMultiTier(imageBase64, imageMimeType, env) {
+  const tierErrors = [];
+  let attemptedTiers = 0;
+  let rateLimitedTiers = 0;
+  let minRetryAfterSec = 0;
+
+  const tiers = [
+    () => solveWithCustomSolver(env, imageBase64),
+    () => solveWithWorkersAI(env, imageBase64, imageMimeType),
+    () => solveWithGroq(env, imageBase64, imageMimeType),
+    () => solveWithGemini(env, imageBase64, imageMimeType),
+  ];
+
+  for (const runTier of tiers) {
+    const res = await runTier();
+    if (res.skipped) continue;
+    attemptedTiers += 1;
+
+    if (res.ok && res.code && res.code.length === 5) {
+      return {
+        code: res.code,
+        provider: res.provider,
+        model: res.model,
+        error: '',
+        rateLimited: false,
+        retryAfterSec: 0,
+      };
+    }
+
+    if (res.error) tierErrors.push(res.error);
+    if (res.rateLimited) {
+      rateLimitedTiers += 1;
+      if (res.retryAfterSec > 0 && (minRetryAfterSec === 0 || res.retryAfterSec < minRetryAfterSec)) {
+        minRetryAfterSec = res.retryAfterSec;
+      }
+    }
+  }
+
+  if (attemptedTiers === 0) {
+    return {
+      code: '',
+      error:
+        'Worker chưa bật tầng giải CAPTCHA nào (Workers AI [ai], GROQ_API_KEY, GEMINI_API_KEY hoặc CAPTCHA_SOLVER_URL).',
+      rateLimited: false,
+      retryAfterSec: 0,
+    };
+  }
+
+  const allRateLimited = rateLimitedTiers > 0 && rateLimitedTiers === attemptedTiers;
+  return {
+    code: '',
+    error: tierErrors.join(' | ') || 'Tất cả các tầng Vision AI đều không giải được CAPTCHA.',
+    rateLimited: allRateLimited,
+    retryAfterSec: allRateLimited ? minRetryAfterSec || 30 : 0,
+  };
 }
 
 function parseRetryAfterSeconds(message, headerVal, defaultSec = 45) {

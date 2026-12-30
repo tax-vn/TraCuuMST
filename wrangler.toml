@@ -7,5 +7,8 @@ main = "cloudflare-worker/worker.js"
 compatibility_date = "2025-01-01"
 keep_vars = true
 
+[ai]
+binding = "AI"
+
 [observability]
 enabled = true

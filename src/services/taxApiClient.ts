@@ -153,8 +153,32 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
     return {
       ok: Boolean(data.ok),
       hasGeminiKey: Boolean(data.hasGeminiKey),
+      geminiKeyCount:
+        typeof data.geminiKeyCount === 'number'
+          ? data.geminiKeyCount
+          : data.hasGeminiKey
+            ? 1
+            : 0,
+      hasGroqKey: Boolean(data.hasGroqKey),
+      groqKeyCount:
+        typeof data.groqKeyCount === 'number'
+          ? data.groqKeyCount
+          : data.hasGroqKey
+            ? 1
+            : 0,
+      hasWorkersAI: Boolean(data.hasWorkersAI),
       hasCustomSolver: Boolean(data.hasCustomSolver),
+      hasAnyVisionSolver:
+        typeof data.hasAnyVisionSolver === 'boolean'
+          ? data.hasAnyVisionSolver
+          : Boolean(
+              data.hasCustomSolver || data.hasWorkersAI || data.hasGroqKey || data.hasGeminiKey,
+            ),
+      visionTiers: Array.isArray(data.visionTiers) ? data.visionTiers : undefined,
+      visionModels: data.visionModels,
       supportsLocalSession: Boolean(data.supportsLocalSession),
+      supportsDkkdScan: Boolean(data.supportsDkkdScan),
+      supportsDkkdPdf: Boolean(data.supportsDkkdPdf),
       timestamp: data.timestamp || new Date().toISOString(),
     };
   } catch (err) {

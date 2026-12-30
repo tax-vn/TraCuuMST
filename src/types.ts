@@ -144,7 +144,18 @@ export interface AppSettings {
 export interface WorkerHealthResponse {
   ok: boolean;
   hasGeminiKey: boolean;
+  geminiKeyCount?: number;
+  hasGroqKey?: boolean;
+  groqKeyCount?: number;
+  hasWorkersAI?: boolean;
   hasCustomSolver: boolean;
+  hasAnyVisionSolver?: boolean;
+  visionTiers?: string[];
+  visionModels?: {
+    workersAi: string[];
+    groq: string[];
+    gemini: string[];
+  };
   supportsLocalSession?: boolean;
   supportsDkkdScan?: boolean;
   supportsDkkdPdf?: boolean;

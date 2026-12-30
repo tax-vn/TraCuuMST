@@ -175,24 +175,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
                 {healthResult.ok ? (
-                  <div className="text-emerald-800 space-y-0.5 pl-5.5">
+                  <div className="text-emerald-800 space-y-1 pl-5.5">
                     <div>
                       Giải CAPTCHA cục bộ (Trình duyệt):{' '}
                       <strong>
                         {healthResult.supportsLocalSession
-                          ? 'Sẵn sàng (SVG Vector + Tesseract OCR — không tốn hạn mức AI)'
+                          ? 'Sẵn sàng (SVG Vector + Tesseract OCR — 0 VNĐ)'
                           : 'Chưa cập nhật Worker bản mới'}
                       </strong>
                     </div>
                     <div>
-                      GEMINI_API_KEY (Dự phòng trên Worker):{' '}
+                      Tầng 0 — CAPTCHA_SOLVER_URL (Server OCR cục bộ):{' '}
+                      <strong>{healthResult.hasCustomSolver ? 'Đã bật' : 'Không dùng'}</strong>
+                    </div>
+                    <div>
+                      Tầng 1 — Cloudflare Workers AI (<span className="font-mono">env.AI</span>, 0 VNĐ):{' '}
                       <strong>
-                        {healthResult.hasGeminiKey ? 'Đã cấu hình' : 'Chưa cấu hình (không bắt buộc)'}
+                        {healthResult.hasWorkersAI
+                          ? `Sẵn sàng${healthResult.visionModels?.workersAi?.[0] ? ` (${healthResult.visionModels.workersAi[0]})` : ''}`
+                          : 'Chưa gắn binding [ai]'}
                       </strong>
                     </div>
                     <div>
-                      CAPTCHA_SOLVER_URL (Server cục bộ):{' '}
-                      <strong>{healthResult.hasCustomSolver ? 'Đã bật' : 'Không dùng'}</strong>
+                      Tầng 2 — Groq Vision API (0 VNĐ, tốc độ cao):{' '}
+                      <strong>
+                        {healthResult.hasGroqKey
+                          ? `Đã cấu hình (${healthResult.groqKeyCount || 1} key)`
+                          : 'Chưa cấu hình (tùy chọn)'}
+                      </strong>
+                    </div>
+                    <div>
+                      Tầng 3 — Gemini Vision API (Dự phòng cuối):{' '}
+                      <strong>
+                        {healthResult.hasGeminiKey
+                          ? `Đã cấu hình (${healthResult.geminiKeyCount || 1} key)`
+                          : 'Chưa cấu hình (tùy chọn)'}
+                      </strong>
                     </div>
                   </div>
                 ) : (
@@ -224,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 100% cục bộ trên trình duyệt — không gọi AI, không cần GEMINI_API_KEY
               </option>
               <option value="worker_ai">
-                Giải trực tiếp trên Cloudflare Worker (Gemini Vision / Custom Solver)
+                Giải trực tiếp trên Cloudflare Worker (Vision AI 3 tầng: Workers AI → Groq → Gemini)
               </option>
             </select>
             <p className="text-[11px] text-slate-500 leading-relaxed">
@@ -344,7 +362,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Dán toàn bộ nội dung tệp <span className="font-mono text-slate-800">cloudflare-worker/worker.js</span> và bấm <strong>Deploy</strong>.
                 </li>
                 <li>
-                  Vào <strong>Settings → Variables and Secrets</strong>, thêm biến <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền GitHub Pages hoặc <span className="font-mono">*</span>). Biến <span className="font-mono text-slate-800">GEMINI_API_KEY</span> không bắt buộc nếu dùng chế độ giải CAPTCHA 100% cục bộ.
+                  Vào <strong>Settings → Bindings → Add → Workers AI</strong> đặt tên biến là <span className="font-mono text-slate-800">AI</span> để bật Tầng 1 giải CAPTCHA miễn phí (0 VNĐ, không cần API key ngoài).
+                </li>
+                <li>
+                  Vào <strong>Settings → Variables and Secrets</strong>, thêm <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền ứng dụng hoặc <span className="font-mono">*</span>). Tùy chọn thêm <span className="font-mono text-slate-800">GROQ_API_KEY</span> (Tầng 2) và <span className="font-mono text-slate-800">GEMINI_API_KEY</span> (Tầng 3) để dự phòng tự động.
                 </li>
                 <li>
                   Dán đường dẫn <span className="font-mono text-slate-800">https://...workers.dev</span> vào ô phía trên, bấm <strong>Kiểm tra kết nối Worker</strong> rồi Lưu cài đặt.
