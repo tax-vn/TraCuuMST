@@ -60,139 +60,156 @@ const MAX_CAPTCHA_ATTEMPTS = 3;
 export default {
   async fetch(request, env, ctx) {
     void ctx;
-    const corsHeaders = buildCorsHeaders(request, env);
+    let corsHeaders = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Max-Age': '86400',
+    };
+    try {
+      corsHeaders = buildCorsHeaders(request, env);
 
-    // Xử lý CORS Preflight
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
+      // Xử lý CORS Preflight
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: corsHeaders });
+      }
 
-    const url = new URL(request.url);
-    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+      const url = new URL(request.url);
+      const pathname = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (request.method !== 'GET' && request.method !== 'POST') {
-      return jsonResponse(
-        { ok: false, error: 'Chỉ hỗ trợ phương thức GET, POST và OPTIONS.' },
-        405,
-        corsHeaders,
-      );
-    }
+      if (request.method !== 'GET' && request.method !== 'POST') {
+        return jsonResponse(
+          { ok: false, error: 'Chỉ hỗ trợ phương thức GET, POST và OPTIONS.' },
+          405,
+          corsHeaders,
+        );
+      }
 
-    // Route 1: Kiểm tra kết nối & cấu hình Worker (bao gồm 3-Tier Vision CAPTCHA & Kho gom 24/7 ĐKKD)
-    if (pathname === '/api/health' && request.method === 'GET') {
-      const hasCustomSolver = Boolean(
-        env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
-      );
-      const hasWorkersAI = Boolean(env?.AI && typeof env.AI.run === 'function');
-      const groqKeys = collectGroqApiKeys(env);
-      const geminiKeys = collectGeminiApiKeys(env);
-      const hasGroqKey = groqKeys.length > 0;
-      const hasGeminiKey = geminiKeys.length > 0;
-      const visionTiers = [
-        ...(hasCustomSolver ? ['custom'] : []),
-        ...(hasWorkersAI ? ['workers-ai'] : []),
-        ...(hasGroqKey ? ['groq'] : []),
-        ...(hasGeminiKey ? ['gemini'] : []),
-      ];
+      // Route 1: Kiểm tra kết nối & cấu hình Worker (bao gồm 3-Tier Vision CAPTCHA & Kho gom 24/7 ĐKKD)
+      if (pathname === '/api/health' && request.method === 'GET') {
+        const hasCustomSolver = Boolean(
+          env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
+        );
+        const hasWorkersAI = Boolean(env?.AI && typeof env.AI.run === 'function');
+        const groqKeys = collectGroqApiKeys(env);
+        const geminiKeys = collectGeminiApiKeys(env);
+        const hasGroqKey = groqKeys.length > 0;
+        const hasGeminiKey = geminiKeys.length > 0;
+        const visionTiers = [
+          ...(hasCustomSolver ? ['custom'] : []),
+          ...(hasWorkersAI ? ['workers-ai'] : []),
+          ...(hasGroqKey ? ['groq'] : []),
+          ...(hasGeminiKey ? ['gemini'] : []),
+        ];
 
-      const hasDkkdKv = hasDkkdKvBinding(env);
-      let dkkdBufferCount = 0;
-      let lastDkkdCronAt = null;
-      try {
-        const buf = await readDkkdBuffer(env);
-        dkkdBufferCount = Array.isArray(buf.items) ? buf.items.length : 0;
-        lastDkkdCronAt = buf.lastCronAt || buf.updatedAt || null;
-      } catch {
-        // Không làm lỗi /api/health nếu KV tạm bận
+        const hasDkkdKv = hasDkkdKvBinding(env);
+        let dkkdBufferCount = 0;
+        let lastDkkdCronAt = null;
+        try {
+          const buf = await readDkkdBuffer(env);
+          dkkdBufferCount = Array.isArray(buf.items) ? buf.items.length : 0;
+          lastDkkdCronAt = buf.lastCronAt || buf.updatedAt || null;
+        } catch {
+          // Không làm lỗi /api/health nếu KV tạm bận
+        }
+
+        return jsonResponse(
+          {
+            ok: true,
+            hasCustomSolver,
+            hasWorkersAI,
+            hasGroqKey,
+            groqKeyCount: groqKeys.length,
+            hasGeminiKey,
+            geminiKeyCount: geminiKeys.length,
+            hasAnyVisionSolver: visionTiers.length > 0,
+            visionTiers,
+            visionModels: {
+              workersAi: getCfAiVisionModels(env),
+              groq: getGroqVisionModels(env),
+              gemini: getGeminiVisionModels(env),
+            },
+            supportsLocalSession: true,
+            supportsDkkdScan: true,
+            supportsDkkdPdf: true,
+            supportsDkkdPublicPdfSearch: true,
+            supportsDkkdPdfOcr: true,
+            supportsDkkdCronBuffer: true,
+            supportsMasothueEnrich: true,
+            hasDkkdKv,
+            dkkdBufferCount,
+            lastDkkdCronAt,
+            timestamp: new Date().toISOString(),
+          },
+          200,
+          corsHeaders,
+        );
+      }
+
+      // Route 2: Mở phiên GDT + trả về ảnh CAPTCHA cho trình duyệt tự giải cục bộ (không cần Gemini API)
+      if (pathname === '/api/gdt-session' && request.method === 'GET') {
+        return await handleGdtSession(url, corsHeaders);
+      }
+
+      // Route 3: Gửi mã CAPTCHA đã giải cục bộ từ trình duyệt lên GDT và trả về kết quả
+      if (pathname === '/api/gdt-submit' && request.method === 'POST') {
+        return await handleGdtSubmit(request, corsHeaders);
+      }
+
+      // Route 4: Tra cứu Mã số thuế thống nhất (giải CAPTCHA phía Worker / VietQR)
+      if (pathname === '/api/tax-lookup' && request.method === 'GET') {
+        return await handleTaxLookup(url, env, corsHeaders);
+      }
+
+      // Route 5: Bổ sung Người đại diện pháp luật cho doanh nghiệp (CORS *)
+      if (pathname === '/api/enrich-company' && request.method === 'GET') {
+        return await handleEnrichCompany(url, corsHeaders);
+      }
+
+      // Route 6: Quét Bố cáo Điện tử ĐKKD (7 TAB ASP.NET WebForms — hỗ trợ Trang 1, Multi-Slice không đăng nhập & Cookie Trang 2–5)
+      if (pathname === '/api/dkkd-scan' && (request.method === 'GET' || request.method === 'POST')) {
+        return await handleDkkdScan(request, url, env, corsHeaders);
+      }
+
+      // Route 7: Tải trung gian file PDF Bố cáo Điện tử ĐKKD (trích SĐT & Email ở trình duyệt)
+      if (pathname === '/api/dkkd-pdf' && (request.method === 'GET' || request.method === 'POST')) {
+        return await handleDkkdPdf(request, url, env, corsHeaders);
+      }
+
+      // Route 8: Đọc Kho đệm Bố cáo ĐKKD gom ngầm 24/7 (Cloudflare Cron + KV Rolling Buffer)
+      if (pathname === '/api/dkkd-buffer' && request.method === 'GET') {
+        return await handleDkkdBuffer(url, env, corsHeaders);
+      }
+
+      // Route 9: Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Server vào Kho đệm 24/7 (để kiểm thử hoặc làm mới tức thì)
+      if (pathname === '/api/dkkd-cron-run' && request.method === 'POST') {
+        return await handleDkkdCronRun(request, env, corsHeaders);
+      }
+
+      // Route 10: Đọc PDF Bố cáo dạng ảnh scan bằng Vision AI 3 tầng (Workers AI -> Groq -> Gemini)
+      if (pathname === '/api/dkkd-pdf-ocr' && request.method === 'POST') {
+        return await handleDkkdPdfOcr(request, env, corsHeaders);
       }
 
       return jsonResponse(
         {
-          ok: true,
-          hasCustomSolver,
-          hasWorkersAI,
-          hasGroqKey,
-          groqKeyCount: groqKeys.length,
-          hasGeminiKey,
-          geminiKeyCount: geminiKeys.length,
-          hasAnyVisionSolver: visionTiers.length > 0,
-          visionTiers,
-          visionModels: {
-            workersAi: getCfAiVisionModels(env),
-            groq: getGroqVisionModels(env),
-            gemini: getGeminiVisionModels(env),
-          },
-          supportsLocalSession: true,
-          supportsDkkdScan: true,
-          supportsDkkdPdf: true,
-          supportsDkkdPublicPdfSearch: true,
-          supportsDkkdPdfOcr: true,
-          supportsDkkdCronBuffer: true,
-          supportsMasothueEnrich: true,
-          hasDkkdKv,
-          dkkdBufferCount,
-          lastDkkdCronAt,
-          timestamp: new Date().toISOString(),
+          ok: false,
+          error:
+            'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
         },
-        200,
+        404,
+        corsHeaders,
+      );
+    } catch {
+      return jsonResponse(
+        {
+          ok: false,
+          error: 'Lỗi xử lý tạm thời trên Worker. Vui lòng thử lại.',
+        },
+        500,
         corsHeaders,
       );
     }
-
-    // Route 2: Mở phiên GDT + trả về ảnh CAPTCHA cho trình duyệt tự giải cục bộ (không cần Gemini API)
-    if (pathname === '/api/gdt-session' && request.method === 'GET') {
-      return handleGdtSession(url, corsHeaders);
-    }
-
-    // Route 3: Gửi mã CAPTCHA đã giải cục bộ từ trình duyệt lên GDT và trả về kết quả
-    if (pathname === '/api/gdt-submit' && request.method === 'POST') {
-      return handleGdtSubmit(request, corsHeaders);
-    }
-
-    // Route 4: Tra cứu Mã số thuế thống nhất (giải CAPTCHA phía Worker / VietQR)
-    if (pathname === '/api/tax-lookup' && request.method === 'GET') {
-      return handleTaxLookup(url, env, corsHeaders);
-    }
-
-    // Route 5: Bổ sung Người đại diện pháp luật cho doanh nghiệp (CORS *)
-    if (pathname === '/api/enrich-company' && request.method === 'GET') {
-      return handleEnrichCompany(url, corsHeaders);
-    }
-
-    // Route 6: Quét Bố cáo Điện tử ĐKKD (7 TAB ASP.NET WebForms — hỗ trợ Trang 1, Multi-Slice không đăng nhập & Cookie Trang 2–5)
-    if (pathname === '/api/dkkd-scan' && (request.method === 'GET' || request.method === 'POST')) {
-      return handleDkkdScan(request, url, env, corsHeaders);
-    }
-
-    // Route 7: Tải trung gian file PDF Bố cáo Điện tử ĐKKD (trích SĐT & Email ở trình duyệt)
-    if (pathname === '/api/dkkd-pdf' && (request.method === 'GET' || request.method === 'POST')) {
-      return handleDkkdPdf(request, url, env, corsHeaders);
-    }
-
-    // Route 8: Đọc Kho đệm Bố cáo ĐKKD gom ngầm 24/7 (Cloudflare Cron + KV Rolling Buffer)
-    if (pathname === '/api/dkkd-buffer' && request.method === 'GET') {
-      return handleDkkdBuffer(url, env, corsHeaders);
-    }
-
-    // Route 9: Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Server vào Kho đệm 24/7 (để kiểm thử hoặc làm mới tức thì)
-    if (pathname === '/api/dkkd-cron-run' && request.method === 'POST') {
-      return handleDkkdCronRun(request, env, corsHeaders);
-    }
-
-    // Route 10: Đọc PDF Bố cáo dạng ảnh scan bằng Vision AI 3 tầng (Workers AI -> Groq -> Gemini)
-    if (pathname === '/api/dkkd-pdf-ocr' && request.method === 'POST') {
-      return handleDkkdPdfOcr(request, env, corsHeaders);
-    }
-
-    return jsonResponse(
-      {
-        ok: false,
-        error:
-          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
-      },
-      404,
-      corsHeaders,
-    );
   },
 
   // Lịch tự động chạy ngầm 24/7 trên Cloudflare Edge (mỗi 15 phút, cả khi tắt máy tính)
@@ -202,7 +219,7 @@ export default {
       scheduledTime: controller?.scheduledTime
         ? new Date(controller.scheduledTime).toISOString()
         : new Date().toISOString(),
-    });
+    }).catch(() => ({ ok: false }));
     if (ctx && typeof ctx.waitUntil === 'function') {
       ctx.waitUntil(task);
     } else {
@@ -2356,6 +2373,7 @@ function isCloudflareChallengeHtml(html, status) {
   const head = String(html || '').slice(0, 4000);
   return (
     /just a moment\.\.\./i.test(head) ||
+    /attention required!\s*\|\s*cloudflare/i.test(head) ||
     /cf-browser-verification/i.test(head) ||
     /cdn-cgi\/challenge-platform/i.test(head) ||
     /enable javascript and cookies to continue/i.test(head)
@@ -2437,7 +2455,17 @@ async function fetchMasothueSafe(targetUrl, options = {}, timeoutMs = 4500) {
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) return { res, finalUrl: currentUrl };
-      const nextUrl = new URL(loc, currentUrl).toString();
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // Bỏ qua lỗi hủy stream 3xx
+      }
+      let nextUrl = '';
+      try {
+        nextUrl = new URL(loc, currentUrl).toString();
+      } catch {
+        return null;
+      }
       if (!isAllowedMasothueUrl(nextUrl)) return null;
       currentUrl = nextUrl;
       method = 'GET';
@@ -5909,13 +5937,26 @@ async function runDkkdCronCollect(env, opts = {}) {
         ? 'partial'
         : 'error';
 
-  const saved = await mergeAndSaveDkkdBuffer(env, collected, {
-    cronAt: opts.scheduledTime || new Date().toISOString(),
-    status,
-    scannedTabs: scannedTabsOk,
-    totalFetched: collected.length,
-    incrementRun: true,
-  });
+  let saved = {
+    persistedToKv: false,
+    addedCount: 0,
+    totalStored: collected.length,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    saved = await mergeAndSaveDkkdBuffer(env, collected, {
+      cronAt: opts.scheduledTime || new Date().toISOString(),
+      status,
+      scannedTabs: scannedTabsOk,
+      totalFetched: collected.length,
+      incrementRun: true,
+    });
+  } catch (err) {
+    errors.push({
+      tab: 'KV_SAVE',
+      error: err instanceof Error ? err.message : 'Lỗi ghi kho đệm KV.',
+    });
+  }
 
   return {
     ok: scannedTabsOk > 0,
