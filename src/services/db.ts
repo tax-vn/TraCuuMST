@@ -223,6 +223,53 @@ export async function saveCachedResult(
 }
 
 /**
+ * Gộp hàng loạt bản ghi MST thật từ Kho Cloud dùng chung (/publicMstDirectory) vào IndexedDB
+ * trong 1 giao dịch bulkPut duy nhất (nhanh gấp nhiều lần so với ghi lẻ từng dòng, giữ nguyên metadata ĐKKD & ghi chú).
+ */
+export async function bulkMergeCachedResults(
+  entries: Array<{ mst: string; result: TaxLookupResult; cachedAt?: number }>,
+): Promise<number> {
+  if (entries.length === 0) return 0;
+
+  const existingAll = await db.mstCache.toArray();
+  const existingMap = new Map(existingAll.map((rec) => [rec.mst, rec]));
+  const toPut: MstCacheRecord[] = [];
+
+  for (const entry of entries) {
+    if (!entry.mst || !entry.result?.ok || (entry.result.source as string) === 'DEMO') continue;
+    const sanitized = stripSensitiveContacts(entry.result);
+    const existing = existingMap.get(entry.mst);
+    const existingTs = existing ? new Date(existing.fetchedAt || 0).getTime() : 0;
+    const incomingIso =
+      sanitized.fetchedAt ||
+      (entry.cachedAt ? new Date(entry.cachedAt).toISOString() : new Date().toISOString());
+    const incomingTs = new Date(incomingIso).getTime() || entry.cachedAt || 0;
+
+    if (!existing || incomingTs > existingTs) {
+      toPut.push({
+        mst: entry.mst,
+        source: sanitized.source,
+        fetchedAt: incomingIso,
+        data: sanitized,
+        dkkdTab: existing?.dkkdTab,
+        dkkdLoaiThongBao: existing?.dkkdLoaiThongBao,
+        dkkdThoiGianPhatSinh: existing?.dkkdThoiGianPhatSinh,
+        dkkdDiaDiem: existing?.dkkdDiaDiem,
+        dkkdDetailUrl: existing?.dkkdDetailUrl,
+        dkkdRiskFlag: existing?.dkkdRiskFlag,
+        updatedSource: existing?.updatedSource ?? 'MANUAL',
+        note: existing?.note,
+      });
+    }
+  }
+
+  if (toPut.length > 0) {
+    await db.mstCache.bulkPut(toPut);
+  }
+  return toPut.length;
+}
+
+/**
  * Lưu một phiên tra cứu vào lịch sử IndexedDB (tự giới hạn tối đa 30 phiên gần nhất).
  */
 export async function saveLookupSession(

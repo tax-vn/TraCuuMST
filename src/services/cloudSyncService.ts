@@ -8,9 +8,14 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   type Timestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
@@ -74,7 +79,7 @@ const profileReadyMap = new Map<string, Promise<void>>();
 const settingsWriteQueue = new Map<string, Promise<void>>();
 const cacheWriteQueue = new Map<string, Promise<void>>();
 const publicWriteQueue = new Map<string, Promise<void>>();
-const PUBLIC_SYNCED_STORAGE_KEY = 'tracuumst_public_synced_v1';
+const PUBLIC_SYNCED_STORAGE_KEY = 'tracuumst_public_synced_v2';
 
 function enqueueSerialized(
   queueMap: Map<string, Promise<void>>,
@@ -296,9 +301,9 @@ export async function savePublicMstRecord(
   uid: string,
   mst: string,
   result: TaxLookupResult,
-): Promise<void> {
-  if (!result.ok || !result.found || (result.source as string) === 'DEMO') return;
-  if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst)) return;
+): Promise<boolean> {
+  if (!result.ok || !result.found || (result.source as string) === 'DEMO') return false;
+  if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst)) return false;
 
   const ref = doc(db, 'publicMstDirectory', mst);
 
@@ -327,7 +332,8 @@ export async function savePublicMstRecord(
     updatedAt: serverTimestamp(),
   };
 
-  return enqueueSerialized(publicWriteQueue, mst, async () => {
+  let succeeded = false;
+  await enqueueSerialized(publicWriteQueue, mst, async () => {
     try {
       const snap = await getDoc(ref);
       if (!snap.exists()) {
@@ -339,10 +345,33 @@ export async function savePublicMstRecord(
       } else {
         await updateDoc(ref, mutableFields);
       }
+      succeeded = true;
     } catch {
-      // Không làm gián đoạn luồng tra cứu nếu không thể ghi kho công khai
+      succeeded = false;
     }
   });
+  return succeeded;
+}
+
+/**
+ * Xóa các bản ghi MST khỏi Kho DB dùng chung (/publicMstDirectory) — chỉ Quản trị chính được phép theo firestore.rules.
+ */
+export async function deletePublicMstRecords(msts: string[]): Promise<number> {
+  const validMsts = msts.filter((m) => VALID_MST_REGEX.test(m));
+  if (validMsts.length === 0) return 0;
+
+  let deleted = 0;
+  const chunkSize = 5;
+  for (let i = 0; i < validMsts.length; i += chunkSize) {
+    const chunk = validMsts.slice(i, i + chunkSize);
+    const results = await Promise.allSettled(
+      chunk.map((mst) => deleteDoc(doc(db, 'publicMstDirectory', mst))),
+    );
+    for (const r of results) {
+      if (r.status === 'fulfilled') deleted += 1;
+    }
+  }
+  return deleted;
 }
 
 /**
@@ -405,28 +434,47 @@ export async function getPublicMstRecord(
 }
 
 /**
- * Tải danh sách bản ghi MST thật từ Kho Cơ sở dữ liệu MST dùng chung (/publicMstDirectory).
- * Hoạt động KHÔNG CẦN ĐĂNG NHẬP để khách truy cập xem & tra cứu dữ liệu thật ngay.
+ * Tải đầy đủ danh sách bản ghi MST thật từ Kho Cơ sở dữ liệu MST dùng chung (/publicMstDirectory)
+ * theo phân trang con trỏ (cursor pagination mỗi đợt 500 bản ghi, tối đa 2000 bản ghi — không cần composite index).
+ * Hoạt động KHÔNG CẦN ĐĂNG NHẬP để khách truy cập & tài khoản đăng nhập luôn thấy cùng số liệu mới nhất.
  */
 export async function pullPublicMstDirectory(
-  maxDocs = 100,
+  maxDocs = 2000,
 ): Promise<Array<{ mst: string; result: TaxLookupResult; cachedAt: number }>> {
+  const safeMax = Math.min(Math.max(1, maxDocs), 3000);
+  const pageBatchSize = 500;
+  const collected: Array<{ mst: string; result: TaxLookupResult; cachedAt: number }> = [];
+  let cursorDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
   try {
-    const q = query(
-      collection(db, 'publicMstDirectory'),
-      where('found', '==', true),
-      limit(Math.min(Math.max(1, maxDocs), 100)),
-    );
-    const snap = await getDocs(q);
-    const items = snap.docs
-      .map((docSnap): { mst: string; result: TaxLookupResult; cachedAt: number } | null => {
+    while (collected.length < safeMax) {
+      const remaining = safeMax - collected.length;
+      const batchLimit = Math.min(pageBatchSize, remaining);
+      const q: Query<DocumentData> = cursorDoc
+        ? query(
+            collection(db, 'publicMstDirectory'),
+            where('found', '==', true),
+            startAfter(cursorDoc),
+            limit(batchLimit),
+          )
+        : query(
+            collection(db, 'publicMstDirectory'),
+            where('found', '==', true),
+            limit(batchLimit),
+          );
+
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+
+      for (const docSnap of snap.docs) {
         const d = docSnap.data();
-        if (String(d.source ?? '') === 'DEMO') return null;
+        if (String(d.source ?? '') === 'DEMO') continue;
         const mst = clampStr(d.mst || docSnap.id, 20);
-        if (!mst) return null;
-        return {
+        if (!mst) continue;
+        const cachedAt = Number(d.cachedAt) || Date.now();
+        collected.push({
           mst,
-          cachedAt: Number(d.cachedAt) || Date.now(),
+          cachedAt,
           result: {
             ok: true,
             found: true,
@@ -451,62 +499,110 @@ export async function pullPublicMstDirectory(
             fetchedAt: clampStr(d.fetchedAt, 40),
             warning: clampStr(d.warning, 500),
           },
-        };
-      })
-      .filter((x): x is { mst: string; result: TaxLookupResult; cachedAt: number } => x !== null);
-    return items.sort((a, b) => b.cachedAt - a.cachedAt);
+        });
+      }
+
+      if (snap.docs.length < batchLimit) break;
+      cursorDoc = snap.docs[snap.docs.length - 1];
+    }
+
+    return collected.sort((a, b) => {
+      const tA = new Date(a.result.fetchedAt || 0).getTime() || a.cachedAt;
+      const tB = new Date(b.result.fetchedAt || 0).getTime() || b.cachedAt;
+      return tB - tA;
+    });
   } catch {
-    return [];
+    return collected;
   }
 }
 
 /**
- * Đồng bộ ngược nền các bản ghi MST thật từ IndexedDB cục bộ lên Kho MST dùng chung (/publicMstDirectory)
- * (chỉ chạy tối đa 40 bản ghi chưa đồng bộ mỗi phiên để tiết kiệm hạn mức ghi Firestore).
+ * Đồng bộ bù toàn bộ bản ghi MST thật từ IndexedDB cục bộ lên Kho MST dùng chung (/publicMstDirectory):
+ * - So khớp trực tiếp với danh sách đang có trên Cloud (nếu cung cấp `existingCloudEntries`) để phát hiện chính xác
+ *   các MST còn thiếu hoặc bản cục bộ mới hơn (khắc phục triệt để lệch số liệu giữa máy quản trị và khách chưa đăng nhập).
+ * - Chạy song song 5 bản ghi/nhịp, chỉ đánh dấu đã đồng bộ khi Firestore xác nhận ghi thành công.
  */
 export async function backfillLocalCacheToPublicDirectory(
   uid: string,
-  records: Array<{ mst: string; data: TaxLookupResult }>,
+  records: Array<{ mst: string; fetchedAt?: string; data: TaxLookupResult }>,
+  existingCloudEntries?: Array<{ mst: string; result: TaxLookupResult; cachedAt: number }>,
 ): Promise<number> {
   if (!VALID_ID_REGEX.test(uid) || records.length === 0) return 0;
 
-  let syncedSet = new Set<string>();
+  let syncedMap: Record<string, number> = {};
   try {
     const raw = localStorage.getItem(PUBLIC_SYNCED_STORAGE_KEY);
     if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) syncedSet = new Set(arr.map(String));
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        syncedMap = parsed as Record<string, number>;
+      }
     }
   } catch {
     // Bỏ qua lỗi đọc localStorage
   }
 
+  const cloudTsMap = existingCloudEntries
+    ? new Map<string, number>(
+        existingCloudEntries.map((e) => [
+          e.mst,
+          new Date(e.result.fetchedAt || 0).getTime() || e.cachedAt || 0,
+        ]),
+      )
+    : null;
+
   const candidates = records
-    .filter(
-      (r) =>
-        r.mst &&
-        VALID_MST_REGEX.test(r.mst) &&
-        r.data?.ok &&
-        r.data?.found &&
-        (r.data.source as string) !== 'DEMO' &&
-        !syncedSet.has(r.mst),
-    )
-    .slice(0, 40);
+    .filter((r) => {
+      if (
+        !r.mst ||
+        !VALID_MST_REGEX.test(r.mst) ||
+        !r.data?.ok ||
+        !r.data?.found ||
+        (r.data.source as string) === 'DEMO'
+      ) {
+        return false;
+      }
+      const localTs = new Date(r.data.fetchedAt || r.fetchedAt || 0).getTime() || 1;
+      if (cloudTsMap) {
+        const cloudTs = cloudTsMap.get(r.mst);
+        // Nếu Cloud chưa có MST này -> bắt buộc đẩy lên bất kể cache localStorage cũ nói gì
+        if (cloudTs === undefined) return true;
+        // Nếu bản cục bộ mới hơn bản trên Cloud > 5 giây -> cập nhật bản mới hơn lên Cloud
+        return localTs > cloudTs + 5000;
+      }
+      const prevSyncedTs = syncedMap[r.mst] || 0;
+      return prevSyncedTs < localTs;
+    })
+    .slice(0, 500);
 
   if (candidates.length === 0) return 0;
 
   let pushed = 0;
-  for (const item of candidates) {
-    await savePublicMstRecord(uid, item.mst, item.data);
-    syncedSet.add(item.mst);
-    pushed += 1;
+  const concurrency = 5;
+  for (let i = 0; i < candidates.length; i += concurrency) {
+    const chunk = candidates.slice(i, i + concurrency);
+    const results = await Promise.all(
+      chunk.map(async (item) => {
+        const ok = await savePublicMstRecord(uid, item.mst, item.data);
+        return { item, ok };
+      }),
+    );
+    for (const { item, ok } of results) {
+      if (ok) {
+        const localTs = new Date(item.data.fetchedAt || item.fetchedAt || 0).getTime() || Date.now();
+        syncedMap[item.mst] = localTs;
+        pushed += 1;
+      }
+    }
   }
 
   try {
-    localStorage.setItem(
-      PUBLIC_SYNCED_STORAGE_KEY,
-      JSON.stringify(Array.from(syncedSet).slice(-1000)),
-    );
+    const entries = Object.entries(syncedMap);
+    const trimmed =
+      entries.length > 3000
+        ? Object.fromEntries(entries.sort((a, b) => b[1] - a[1]).slice(0, 3000))
+        : syncedMap;
+    localStorage.setItem(PUBLIC_SYNCED_STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
     // Bỏ qua lỗi ghi localStorage
   }
@@ -521,6 +617,12 @@ export async function saveCloudCachedMst(
 ): Promise<void> {
   if (!result.ok || (result.source as string) === 'DEMO') return;
   if (!VALID_ID_REGEX.test(uid) || !VALID_MST_REGEX.test(mst)) return;
+
+  // Chạy song song cập nhật Kho MST dùng chung (/publicMstDirectory) độc lập với kho cá nhân
+  // để ngay cả khi ghi users/{uid}/mstCache bị trễ hoặc lỗi mạng tạm thời, Kho công khai vẫn luôn được cập nhật.
+  const publicSyncPromise = result.found
+    ? savePublicMstRecord(uid, mst, result).catch(() => false)
+    : Promise.resolve(false);
 
   const path = `users/${uid}/mstCache/${mst}`;
   const ref = doc(db, 'users', uid, 'mstCache', mst);
@@ -550,28 +652,27 @@ export async function saveCloudCachedMst(
     updatedAt: serverTimestamp(),
   };
 
-  await enqueueSerialized(cacheWriteQueue, `${uid}:${mst}`, async () => {
-    try {
-      await waitForUserProfile(uid);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        await setDoc(ref, {
-          ownerId: uid,
-          mst,
-          ...mutableFields,
-          createdAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(ref, mutableFields);
+  try {
+    await enqueueSerialized(cacheWriteQueue, `${uid}:${mst}`, async () => {
+      try {
+        await waitForUserProfile(uid);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          await setDoc(ref, {
+            ownerId: uid,
+            mst,
+            ...mutableFields,
+            createdAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(ref, mutableFields);
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, path);
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
-    }
-  });
-
-  // Đồng thời cập nhật Kho MST dùng chung (/publicMstDirectory) cho mọi bản ghi thật đã tìm thấy
-  if (result.found) {
-    void savePublicMstRecord(uid, mst, result);
+    });
+  } finally {
+    await publicSyncPromise;
   }
 }
 

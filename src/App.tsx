@@ -47,6 +47,7 @@ import {
   saveAppSettings,
 } from './services/taxApiClient';
 import {
+  bulkMergeCachedResults,
   getSmartCachedResult,
   purgeDemoRecordsFromIndexedDb,
   saveCachedResult,
@@ -62,6 +63,7 @@ import {
   getCloudCachedMst,
   getPublicMstRecord,
   loadCloudSettings,
+  pullPublicMstDirectory,
   saveCloudCachedMst,
   saveCloudLookupSession,
   saveCloudSettings,
@@ -260,11 +262,19 @@ export default function App() {
         // Không làm gián đoạn phiên cục bộ nếu mạng yếu
       });
 
-    // Đồng bộ nền các bản ghi MST thật trong trình duyệt lên Kho DB MST dùng chung để khách chưa đăng nhập tra được ngay
-    void listAllMstCacheRecords()
-      .then((localRecs) => {
-        if (cancelled || localRecs.length === 0) return;
-        return backfillLocalCacheToPublicDirectory(user.uid, localRecs);
+    // Đồng bộ 2 chiều đầy đủ giữa IndexedDB cục bộ và Kho DB MST dùng chung (/publicMstDirectory)
+    // để tài khoản chưa đăng nhập, tài khoản con và quản trị chính luôn thấy cùng một bộ số liệu MST thật
+    void Promise.all([listAllMstCacheRecords(), pullPublicMstDirectory(2000)])
+      .then(async ([localRecs, cloudEntries]) => {
+        if (cancelled) return;
+        const mergedDown =
+          cloudEntries.length > 0 ? await bulkMergeCachedResults(cloudEntries) : 0;
+        if (!cancelled && mergedDown > 0) {
+          setDbRefreshToken((n) => n + 1);
+        }
+        if (!cancelled && localRecs.length > 0) {
+          await backfillLocalCacheToPublicDirectory(user.uid, localRecs, cloudEntries);
+        }
       })
       .catch(() => {});
 
@@ -544,7 +554,14 @@ export default function App() {
     settings,
     onContactsExtracted: handleSingleContactExtracted,
     onRequestLoadContacts: handleRequestLoadContactsForMsts,
-    onDatabaseChanged: () => setDbRefreshToken((n) => n + 1),
+    onDatabaseChanged: () => {
+      setDbRefreshToken((n) => n + 1);
+      if (user?.uid) {
+        void listAllMstCacheRecords()
+          .then((recs) => backfillLocalCacheToPublicDirectory(user.uid, recs))
+          .catch(() => {});
+      }
+    },
     onNotify: showToast,
   });
 

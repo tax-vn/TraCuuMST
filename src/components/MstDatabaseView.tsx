@@ -28,13 +28,15 @@ import {
   type LookupProgress,
   type RiskLevel,
 } from '../types';
-import { saveCachedResult, type MstCacheRecord } from '../services/db';
+import { bulkMergeCachedResults, saveCachedResult, type MstCacheRecord } from '../services/db';
 import {
   deleteMstCacheRecords,
   listAllMstCacheRecords,
   updateMstCacheNote,
 } from '../services/dkkdRepository';
 import {
+  backfillLocalCacheToPublicDirectory,
+  deletePublicMstRecords,
   getPublicMstRecord,
   pullPublicMstDirectory,
   saveCloudCachedMst,
@@ -141,31 +143,27 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       const localList = await listAllMstCacheRecords();
       setRecords(localList);
 
-      // Tự động hợp nhất thêm dữ liệu thật từ Kho DB MST dùng chung (/publicMstDirectory — không cần đăng nhập)
-      const publicEntries = await pullPublicMstDirectory(100);
+      // 1. Tải đầy đủ dữ liệu thật từ Kho DB MST dùng chung (/publicMstDirectory — phân trang con trỏ, không giới hạn 100)
+      const publicEntries = await pullPublicMstDirectory(2000);
       if (publicEntries.length > 0) {
-        const localMap = new Map(localList.map((rec) => [rec.mst, rec]));
-        let mergedAny = false;
-        for (const entry of publicEntries) {
-          const existing = localMap.get(entry.mst);
-          const existingTs = existing ? new Date(existing.fetchedAt || 0).getTime() : 0;
-          const publicTs = new Date(entry.result.fetchedAt || 0).getTime() || entry.cachedAt;
-          if (!existing || publicTs > existingTs) {
-            await saveCachedResult(entry.mst, entry.result).catch(() => {});
-            mergedAny = true;
-          }
-        }
-        if (mergedAny) {
+        const mergedCount = await bulkMergeCachedResults(publicEntries);
+        if (mergedCount > 0) {
           const refreshed = await listAllMstCacheRecords();
           setRecords(refreshed);
         }
+      }
+
+      // 2. Nếu đã đăng nhập: tự đối chiếu và đẩy bù mọi MST thật còn thiếu/mới hơn từ máy lên Kho DB dùng chung
+      // để tài khoản chưa đăng nhập & thiết bị khác luôn thấy đúng cùng số liệu
+      if (userId && localList.length > 0) {
+        void backfillLocalCacheToPublicDirectory(userId, localList, publicEntries).catch(() => {});
       }
     } catch {
       onNotify('err', 'Không thể đọc Kho Cơ sở dữ liệu MST.');
     } finally {
       setLoading(false);
     }
-  }, [onNotify]);
+  }, [onNotify, userId]);
 
   useEffect(() => {
     void loadRecords();
@@ -359,6 +357,9 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     const list = Array.from(selectedMsts);
     if (list.length === 0) return;
     await deleteMstCacheRecords(list);
+    if (permissions.isPrimaryAdmin) {
+      await deletePublicMstRecords(list).catch(() => 0);
+    }
     setSelectedMsts(new Set());
     setConfirmDeleteSelected(false);
     await loadRecords();
