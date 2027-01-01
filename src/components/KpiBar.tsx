@@ -145,17 +145,17 @@ export const KpiBar: React.FC<KpiBarProps> = ({
 
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 divide-x divide-y lg:divide-y-0 divide-slate-200">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 divide-x divide-y lg:divide-y-0 divide-slate-200">
         {metrics.map((m) => {
           const isActive = m.clickable && activeFilter === m.key;
           if (!m.clickable) {
             return (
-              <div key={m.key} className="px-3.5 py-3 bg-slate-50/40">
-                <div className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+              <div key={m.key} className="px-3 py-2.5 sm:px-3.5 sm:py-3 bg-slate-50/40 min-w-0">
+                <div className="text-[11px] font-medium text-slate-500 truncate">
                   {m.label}
                 </div>
                 <div
-                  className={`mt-1 text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
+                  className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
                 >
                   {m.value}
                 </div>
@@ -172,21 +172,21 @@ export const KpiBar: React.FC<KpiBarProps> = ({
                   isActive && m.key !== 'ALL' ? 'ALL' : (m.key as KpiFilterKey),
                 )
               }
-              className={`px-3.5 py-3 text-left transition-colors cursor-pointer ${
+              className={`min-h-[60px] px-3 py-2.5 sm:px-3.5 sm:py-3 text-left transition-colors min-w-0 cursor-pointer ${
                 isActive
                   ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-600'
                   : 'bg-white hover:bg-slate-50'
               }`}
             >
               <div
-                className={`text-[11px] font-medium whitespace-nowrap ${
+                className={`text-[11px] font-medium truncate ${
                   isActive ? 'text-blue-800' : 'text-slate-500'
                 }`}
               >
                 {m.label}
               </div>
               <div
-                className={`mt-1 text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
+                className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
               >
                 {m.value}
               </div>

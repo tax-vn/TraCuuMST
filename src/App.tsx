@@ -1003,7 +1003,7 @@ export default function App() {
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex flex-col">
       {/* Top Bar — Tuân thủ Top Bar Contract 3 vùng, 1 hàng duy nhất */}
       <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+        <div className="max-w-[1440px] mx-auto px-3.5 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           {/* Vùng 1: Tên thương hiệu 1 dòng duy nhất */}
           <a
             href="#top"
@@ -1011,13 +1011,13 @@ export default function App() {
               e.preventDefault();
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            TraCuuMST Pro
+            Tra Cứu MST
           </a>
 
           {/* Vùng 2: Liên kết điều hướng gọn, 1 dòng */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium text-slate-600">
             <a
               href="#bang-ket-qua"
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
@@ -1051,11 +1051,11 @@ export default function App() {
           </nav>
 
           {/* Vùng 3: Nút cài Web App + Tài khoản đồng bộ Firebase + nút hành động chính */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
             {authReady &&
               (user ? (
-                <div className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 bg-slate-50 border border-slate-200 rounded-md">
+                <div className="h-9 inline-flex items-center gap-1.5 pl-1.5 pr-1 sm:pl-2 sm:pr-1.5 bg-slate-50 border border-slate-200 rounded-md">
                   {user.photoURL ? (
                     <img
                       src={user.photoURL}
@@ -1089,7 +1089,7 @@ export default function App() {
                     }}
                     title="Đăng xuất Google"
                     aria-label="Đăng xuất Google"
-                    className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded cursor-pointer"
+                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 rounded cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                   </button>
@@ -1099,7 +1099,7 @@ export default function App() {
                   type="button"
                   disabled={signingIn}
                   onClick={handleTriggerSignIn}
-                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 px-2.5 sm:px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-60 rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {signingIn ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1120,7 +1120,7 @@ export default function App() {
                   ? 'Xuất file Excel chuẩn kế toán'
                   : 'Cần đăng nhập & có quyền Xuất Excel'
               }
-              className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:bg-slate-300 disabled:text-white disabled:cursor-not-allowed ${
+              className={`h-9 px-2.5 sm:px-4 text-xs font-semibold rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:bg-slate-300 disabled:text-white disabled:cursor-not-allowed ${
                 permissions.canExportExcel
                   ? 'text-white bg-blue-700 hover:bg-blue-800'
                   : 'text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300'
@@ -1131,38 +1131,39 @@ export default function App() {
               ) : (
                 <Lock className="w-3.5 h-3.5" />
               )}
-              Xuất Excel
+              <span className="hidden sm:inline">Xuất Excel</span>
+              <span className="sm:hidden">Xuất</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Mobile quick nav */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 flex items-center gap-4 text-xs font-medium text-slate-600 overflow-x-auto">
+      {/* Mobile quick nav — không sticky để giữ chiều cao thanh dính <= 15% màn hình */}
+      <div className="md:hidden bg-white border-b border-slate-200 px-3.5 flex items-center gap-1 text-xs font-medium text-slate-600 overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setHistoryOpen(true)}
-          className="hover:text-slate-900 whitespace-nowrap cursor-pointer"
+          className="min-h-[40px] px-2 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
         >
           Lịch sử & Cache
         </button>
-        <span className="text-slate-300">/</span>
+        <span className="text-slate-300 select-none">/</span>
         <button
           type="button"
           onClick={() => setSettingsOpen(true)}
-          className="hover:text-slate-900 whitespace-nowrap cursor-pointer"
+          className="min-h-[40px] px-2 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
         >
           Cài đặt Worker
         </button>
         {permissions.isPrimaryAdmin && (
           <>
-            <span className="text-slate-300">/</span>
+            <span className="text-slate-300 select-none">/</span>
             <button
               type="button"
               onClick={() => setPermissionsOpen(true)}
-              className="text-blue-700 font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[40px] px-2 text-blue-700 font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               Phân quyền & Danh bạ
             </button>
           </>
@@ -1170,26 +1171,26 @@ export default function App() {
       </div>
 
       {/* Nội dung chính */}
-      <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-4">
-        {/* Thanh chuyển đổi 3 chế độ làm việc chính (dưới Header, không sticky để tối ưu không gian) */}
+      <main id="top" className="flex-1 max-w-[1440px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-5 space-y-3.5 sm:space-y-4">
+        {/* Thanh chuyển đổi 3 chế độ làm việc chính (dưới Header, cuộn ngang mượt trên mobile) */}
         <div
           role="tablist"
-          aria-label="Không gian làm việc TraCuuMST Pro"
-          className="bg-white border border-slate-200 rounded-lg p-1.5 flex flex-wrap items-center gap-1.5"
+          aria-label="Không gian làm việc Tra Cứu MST"
+          className="bg-white border border-slate-200 rounded-lg p-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
         >
           <button
             type="button"
             role="tab"
             aria-selected={activeWorkspace === 'batch'}
             onClick={() => setActiveWorkspace('batch')}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`min-h-[40px] sm:min-h-0 px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeWorkspace === 'batch'
                 ? 'bg-blue-700 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <FileSpreadsheet className="w-4 h-4 shrink-0" />
-            Tra cứu MST hàng loạt
+            <span>Tra cứu MST hàng loạt</span>
           </button>
 
           {/* Chỉ duy nhất tài khoản Quản trị chính (thongbao.khaithue@gmail.com) mới nhìn thấy và dùng được Quét ĐKKD */}
@@ -1199,7 +1200,7 @@ export default function App() {
               role="tab"
               aria-selected={activeWorkspace === 'dkkd'}
               onClick={() => setActiveWorkspace('dkkd')}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+              className={`min-h-[40px] sm:min-h-0 px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 activeWorkspace === 'dkkd'
                   ? 'bg-blue-700 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -1210,7 +1211,7 @@ export default function App() {
               ) : (
                 <Radar className="w-4 h-4 shrink-0" />
               )}
-              Quét Bố cáo ĐKKD (7 TAB)
+              <span>Quét Bố cáo ĐKKD (7 TAB)</span>
             </button>
           )}
 
@@ -1219,14 +1220,14 @@ export default function App() {
             role="tab"
             aria-selected={activeWorkspace === 'database'}
             onClick={() => setActiveWorkspace('database')}
-            className={`px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 transition-colors cursor-pointer ${
+            className={`min-h-[40px] sm:min-h-0 px-3 sm:px-3.5 py-2 text-xs font-semibold rounded-md inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
               activeWorkspace === 'database'
                 ? 'bg-blue-700 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
             }`}
           >
             <Database className="w-4 h-4 shrink-0" />
-            Kho Cơ sở dữ liệu MST (DB)
+            <span>Kho Cơ sở dữ liệu MST (DB)</span>
           </button>
         </div>
 
@@ -1519,8 +1520,8 @@ export default function App() {
 
       {/* Footer tối giản đúng quy chuẩn */}
       <footer className="border-t border-slate-200 bg-white mt-8">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
-          <span>TraCuuMST Pro — Kiểm tra định dạng, tra cứu MST hàng loạt & cảnh báo rủi ro hóa đơn đầu vào</span>
+        <div className="max-w-[1440px] mx-auto px-3.5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
+          <span>Tra Cứu MST — Kiểm tra định dạng, tra cứu MST hàng loạt & cảnh báo rủi ro hóa đơn đầu vào</span>
           <span>Dữ liệu Excel & bộ nhớ đệm được xử lý trực tiếp trên trình duyệt của bạn</span>
         </div>
       </footer>
@@ -1528,11 +1529,11 @@ export default function App() {
       {/* Chỉ báo trạng thái Ngoại tuyến cho PWA */}
       <OfflineIndicator />
 
-      {/* Toast thông báo gọn góc dưới bên phải */}
+      {/* Toast thông báo gọn góc dưới bên phải (full-width gọn trên mobile) */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-5 right-5 z-50 max-w-md px-4 py-3 rounded-lg border shadow-lg text-xs flex items-start gap-2.5 ${
+          className={`fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:bottom-5 z-50 sm:max-w-md px-4 py-3 rounded-lg border shadow-lg text-xs flex items-start gap-2.5 ${
             toast.type === 'ok'
               ? 'bg-white border-emerald-200 text-slate-900'
               : toast.type === 'err'
@@ -1613,7 +1614,7 @@ export default function App() {
         isOpen={exportOpen}
         rows={rows}
         hasOriginalFileCols={hasOriginalFileCols}
-        baseFileName={sourceLabel || 'TraCuuMST_Pro'}
+        baseFileName={sourceLabel || 'Tra_Cuu_MST'}
         permissions={permissions}
         internalEmails={internalEmails}
         internalPhones={internalPhones}

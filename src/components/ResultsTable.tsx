@@ -288,8 +288,8 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
       {/* Thanh Lọc nhanh & Tìm kiếm tức thì */}
-      <div className="px-4 py-3 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-center gap-1 flex-wrap">
+      <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 sm:flex-wrap">
           {FILTER_TABS.map((tab) => {
             const isActive = activeFilter === tab.key;
             return (
@@ -297,7 +297,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 key={tab.key}
                 type="button"
                 onClick={() => onChangeFilter(tab.key)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[36px] sm:min-h-0 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -309,7 +309,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 sm:gap-2.5">
           <div className="relative flex-1 sm:w-80">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -317,14 +317,14 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm MST, tên công ty, địa chỉ, cơ quan thuế..."
-              className="w-full pl-8 pr-8 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
+              className="w-full h-10 sm:h-8 pl-8 pr-9 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-xs placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Xóa tìm kiếm"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -337,7 +337,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value) as 50 | 100 | 200)}
               aria-label="Số dòng mỗi trang"
-              className="px-2 py-1.5 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+              className="h-10 sm:h-8 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
             >
               <option value={50}>50 dòng</option>
               <option value={100}>100 dòng</option>
@@ -347,8 +347,305 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         </div>
       </div>
 
-      {/* Bảng kết quả — tuyệt đối KHÔNG cắt chữ (...) ở Tên, Địa chỉ, Tình trạng GDT */}
-      <div className="overflow-x-auto">
+      {/* Giao diện thẻ gọn trên Mobile (< md) — không cần cuộn ngang 13 cột */}
+      <div className="md:hidden divide-y divide-slate-200">
+        {visibleRows.length === 0 ? (
+          <div className="px-4 py-10 text-center text-slate-500">
+            {rows.length === 0 ? (
+              <div className="space-y-1">
+                <p className="text-sm font-medium text-slate-700">
+                  Chưa có danh sách Mã số thuế nào được nạp
+                </p>
+                <p className="text-xs text-slate-500">
+                  Hãy tải file Excel/CSV hoặc dán danh sách MST ở khung trên để bắt đầu.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  Không có dòng nào khớp bộ lọc hiện tại
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeFilter('ALL');
+                    setSearchQuery('');
+                  }}
+                  className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                >
+                  Hiển thị lại tất cả {rows.length} dòng
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          visibleRows.map((row) => {
+            const isHighRisk = row.result?.mucDoRuiRo === 'RUI_RO_CAO';
+            const isSuspended = row.result?.mucDoRuiRo === 'TAM_NGUNG';
+            const isInvalid = row.validationStatus === 'SAI_CAU_TRUC';
+            const emailInfo = getRowEmail(row);
+            const phoneInfo = getRowPhone(row);
+            const resolvedTaxAuth = row.result?.found
+              ? resolveTaxAuthority(row.result.mst || row.mstChuan, row.result.diaChi, row.result.coQuanThue)
+              : row.result?.coQuanThue || '';
+            const resolvedBizType = row.result?.found
+              ? resolveBusinessType(
+                  row.result.tenChinhThuc,
+                  row.entityType,
+                  row.result.mst || row.mstChuan,
+                  row.result.loaiHinh,
+                )
+              : '';
+            const resolvedRegDate = formatRegistrationDate(row.result?.ngayDangKy);
+
+            const cardBg = isHighRisk
+              ? 'bg-red-50/45'
+              : isSuspended
+                ? 'bg-amber-50/35'
+                : isInvalid
+                  ? 'bg-slate-50/70'
+                  : 'bg-white';
+
+            return (
+              <div key={row.id} className={`${cardBg} p-3.5 space-y-2.5 text-xs`}>
+                {/* Dòng đầu: STT + MST + Mức độ rủi ro */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                        #{row.rowIndex}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onViewDetail(row)}
+                        className={`text-sm font-mono tabular-nums font-bold hover:underline cursor-pointer ${
+                          isInvalid ? 'text-red-700' : 'text-blue-700'
+                        }`}
+                      >
+                        {row.mstChuan || row.mstGoc || '—'}
+                      </button>
+                    </div>
+                    {row.validationStatus === 'CANH_BAO_BU_SO_0' && (
+                      <div className="text-[11px] font-medium text-amber-800 mt-0.5">
+                        Bù số 0 đầu — cần đối chiếu
+                      </div>
+                    )}
+                    {row.validationStatus === 'CCCD_CA_NHAN' && (
+                      <div className="text-[11px] text-sky-800 mt-0.5">
+                        CCCD cá nhân
+                        {row.result?.found && row.result.mst && row.result.mst !== row.mstChuan && (
+                          <span className="font-mono text-slate-700"> · MST: {row.result.mst}</span>
+                        )}
+                      </div>
+                    )}
+                    {row.isDuplicate && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Trùng dòng #{row.duplicateOfRow}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    {isInvalid ? (
+                      <span className="text-xs font-semibold text-red-700">Sai cấu trúc</span>
+                    ) : row.lookupState === 'DANG_TRA' ? (
+                      <span className="inline-flex items-center gap-1 text-xs text-blue-700">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Đang tra...
+                      </span>
+                    ) : row.lookupState === 'LOI' ? (
+                      <span className="text-xs font-semibold text-red-700">Lỗi tra cứu</span>
+                    ) : row.result ? (
+                      renderRiskIndicator(row.result.mucDoRuiRo)
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                        <Clock className="w-3.5 h-3.5" />
+                        Chờ xử lý
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Tên chính thức */}
+                <div>
+                  {row.result?.tenChinhThuc ? (
+                    <div className="font-semibold text-[13px] text-slate-900 leading-snug break-words">
+                      {row.result.tenChinhThuc}
+                    </div>
+                  ) : isInvalid ? (
+                    <div className="text-slate-500 italic">{row.validationMessage}</div>
+                  ) : row.lookupState === 'LOI' ? (
+                    <div className="text-red-700">{row.errorMessage || 'Lỗi kết nối khi tra cứu'}</div>
+                  ) : row.result && !row.result.found ? (
+                    <div className="text-slate-500 italic">Không có dữ liệu trên hệ thống</div>
+                  ) : null}
+                  {row.result?.tinhTrangGoc && (
+                    <p className="text-[11px] text-slate-600 mt-1 leading-snug break-words">
+                      {row.result.tinhTrangGoc}
+                    </p>
+                  )}
+                </div>
+
+                {/* Thông tin phụ gọn */}
+                {(row.result?.nguoiDaiDien || resolvedBizType || resolvedRegDate || row.result?.diaChi || resolvedTaxAuth) && (
+                  <div className="space-y-1 text-[11px] text-slate-600">
+                    {(row.result?.nguoiDaiDien || resolvedRegDate) && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+                        {row.result?.nguoiDaiDien && (
+                          <span>
+                            <span className="text-slate-400">ĐDPL:</span>{' '}
+                            <span className="text-slate-800 font-medium">{row.result.nguoiDaiDien}</span>
+                          </span>
+                        )}
+                        {resolvedRegDate && (
+                          <span className="font-mono tabular-nums">
+                            <span className="font-sans text-slate-400">ĐK:</span> {resolvedRegDate}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {resolvedBizType && (
+                      <div>
+                        <span className="text-slate-400">Loại hình:</span> {resolvedBizType}
+                      </div>
+                    )}
+                    {row.result?.diaChi && (
+                      <div className="leading-snug break-words">
+                        <span className="text-slate-400">Địa chỉ:</span> {row.result.diaChi}
+                      </div>
+                    )}
+                    {resolvedTaxAuth && (
+                      <div>
+                        <span className="text-slate-400">Cơ quan thuế:</span> {resolvedTaxAuth}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Email & SĐT tuân thủ RBAC */}
+                {!isInvalid && row.mstChuan && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1">
+                    <div>
+                      {!permissions.canViewEmail ? (
+                        <button
+                          type="button"
+                          onClick={() => onLockedContactClick('Email')}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-blue-700 cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="font-mono blur-[2.5px] select-none">
+                            {getMaskedEmailPlaceholder()}
+                          </span>
+                        </button>
+                      ) : emailInfo.value ? (
+                        <a
+                          href={`mailto:${emailInfo.value}`}
+                          className="text-[11px] text-blue-700 hover:underline break-all"
+                        >
+                          {emailInfo.value}
+                        </a>
+                      ) : canEditEmail ? (
+                        <button
+                          type="button"
+                          onClick={() => onViewDetail(row)}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-blue-700 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Thêm email
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div>
+                      {!permissions.canViewPhone ? (
+                        <button
+                          type="button"
+                          onClick={() => onLockedContactClick('Số điện thoại')}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-blue-700 cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span className="font-mono tabular-nums blur-[2.5px] select-none">
+                            {getMaskedPhonePlaceholder()}
+                          </span>
+                        </button>
+                      ) : phoneInfo.value ? (
+                        <span className="text-[11px] font-mono tabular-nums font-medium text-emerald-800">
+                          {phoneInfo.value}
+                        </span>
+                      ) : canEditPhone ? (
+                        <button
+                          type="button"
+                          onClick={() => onViewDetail(row)}
+                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-blue-700 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Thêm SĐT
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+
+                {/* Thanh chân thẻ: nguồn + nút thao tác chạm rộng */}
+                <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {row.result ? (
+                      <>
+                        <span className="font-medium text-slate-700">{row.result.source}</span>
+                        {row.fromCache && <span className="text-blue-700"> · Cache</span>}
+                        {row.result.fetchedAt && (
+                          <span className="font-mono tabular-nums">
+                            {' '}· {formatShortTime(row.result.fetchedAt)}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span>Chưa tra cứu</span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onViewDetail(row)}
+                      className="min-h-[34px] px-2.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Chi tiết
+                    </button>
+                    {!isInvalid && (
+                      <button
+                        type="button"
+                        disabled={queueRunning}
+                        onClick={() => onRetrySingleRow(row)}
+                        aria-label="Tra lại"
+                        className="min-h-[34px] min-w-[34px] px-2 text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-40 rounded-md inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCopyRow(row)}
+                      aria-label="Sao chép"
+                      className="min-h-[34px] min-w-[34px] px-2 text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-md inline-flex items-center justify-center cursor-pointer"
+                    >
+                      {copiedId === row.id ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-700" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Bảng kết quả Desktop (>= md) — tuyệt đối KHÔNG cắt chữ (...) ở Tên, Địa chỉ, Tình trạng GDT */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
@@ -741,19 +1038,19 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
 
       {/* Thanh phân trang gọn 50 / 100 / 200 dòng */}
       {filteredRows.length > 0 && (
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+        <div className="px-3.5 sm:px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-slate-600">
           <div className="font-mono tabular-nums">
             Hiển thị {pageStartIdx + 1}–
             {Math.min(pageStartIdx + pageSize, filteredRows.length)} / {filteredRows.length} dòng
             {filteredRows.length !== rows.length && ` (lọc từ ${rows.length} dòng gốc)`}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center justify-between sm:justify-end gap-1.5">
             <button
               type="button"
               disabled={safePage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               Trước
@@ -765,7 +1062,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               type="button"
               disabled={safePage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
+              className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 text-xs font-medium bg-white border border-slate-200 rounded hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
             >
               Sau
               <ChevronRight className="w-3.5 h-3.5" />

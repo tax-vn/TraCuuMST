@@ -514,40 +514,40 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       <section
         className={`grid grid-cols-2 ${
           permissions.isPrimaryAdmin ? 'sm:grid-cols-5' : 'sm:grid-cols-3'
-        } bg-white border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden`}
+        } bg-white border border-slate-200 rounded-lg divide-x divide-y sm:divide-y-0 divide-slate-200 overflow-hidden`}
       >
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Tổng MST trong Kho DB</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
+        <div className="p-3 sm:p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500 truncate">Tổng MST trong Kho DB</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-slate-900">
             {kpi.total}
           </div>
         </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Đang hoạt động</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700">
+        <div className="p-3 sm:p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500 truncate">Đang hoạt động</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-emerald-700">
             {kpi.active}
           </div>
         </div>
         {permissions.isPrimaryAdmin && (
-          <div className="p-3.5">
-            <div className="text-[11px] font-medium text-slate-500">
+          <div className="p-3 sm:p-3.5 min-w-0">
+            <div className="text-[11px] font-medium text-slate-500 truncate">
               Cảnh báo ĐKKD (Vi phạm / Giải thể)
             </div>
-            <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
+            <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-red-700">
               {kpi.dkkdRisk}
             </div>
           </div>
         )}
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Rủi ro cao (GDT)</div>
-          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-rose-700">
+        <div className="p-3 sm:p-3.5 min-w-0">
+          <div className="text-[11px] font-medium text-slate-500 truncate">Rủi ro cao (GDT)</div>
+          <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-rose-700">
             {kpi.taxRisk}
           </div>
         </div>
         {permissions.isPrimaryAdmin && (
-          <div className="p-3.5">
-            <div className="text-[11px] font-medium text-slate-500">Cập nhật từ Quét ĐKKD</div>
-            <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
+          <div className="p-3 sm:p-3.5 min-w-0 col-span-2 sm:col-span-1">
+            <div className="text-[11px] font-medium text-slate-500 truncate">Cập nhật từ Quét ĐKKD</div>
+            <div className="mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums text-blue-700">
               {kpi.fromDkkd}
             </div>
           </div>
@@ -556,14 +556,14 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
 
       {/* Thanh bộ lọc, thao tác hàng loạt và tiến trình */}
       <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="p-4 border-b border-slate-200 space-y-3">
+        <div className="p-3.5 sm:p-4 border-b border-slate-200 space-y-3">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Database className="w-4 h-4 text-blue-700" />
-                Kho Cơ sở dữ liệu MST (IndexedDB & Đồng bộ Cloud)
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2">
+                <Database className="w-4 h-4 text-blue-700 shrink-0" />
+                <span>Kho Cơ sở dữ liệu MST (IndexedDB & Đồng bộ Cloud)</span>
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
                 {permissions.isPrimaryAdmin
                   ? 'Tra cứu tức thì toàn bộ MST đã tích lũy từ các đợt tra cứu hàng loạt và quét Bố cáo ĐKKD. Bấm vào MST để xem chi tiết hoặc cập nhật Email/SĐT nội bộ.'
                   : 'Tra cứu tức thì toàn bộ MST đã tích lũy từ các đợt tra cứu hàng loạt. Bấm vào MST để xem chi tiết hoặc cập nhật Email/SĐT nội bộ.'}
@@ -575,7 +575,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                 type="button"
                 disabled={loading || progress.running}
                 onClick={() => void loadRecords()}
-                className="h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                className="h-10 sm:h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 Làm mới
@@ -590,73 +590,84 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                     ? 'Xuất toàn bộ danh sách Kho DB đang lọc ra Excel'
                     : 'Cần đăng nhập & có quyền Xuất Excel'
                 }
-                className={`h-8 px-3 text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                className={`flex-1 sm:flex-none h-10 sm:h-8 px-3 text-xs font-semibold rounded-md inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                   permissions.canExportExcel
                     ? 'text-white bg-blue-700 hover:bg-blue-800'
                     : 'text-slate-700 bg-slate-100 border border-slate-300 hover:bg-slate-200'
                 }`}
               >
                 {permissions.canExportExcel ? (
-                  <Download className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <Lock className="w-3.5 h-3.5" />
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
                 )}
-                Xuất Excel toàn bộ Kho DB
+                <span>Xuất Excel toàn bộ Kho DB</span>
               </button>
             </div>
           </div>
 
           {/* Hàng lọc đa chiều */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px] max-w-sm">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+            <div className="relative w-full sm:flex-1 sm:min-w-[220px] sm:max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm MST, tên công ty, địa chỉ, mã ngành chính..."
-                className="w-full h-8 pl-8 pr-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+                className="w-full h-10 sm:h-8 pl-8 pr-3 text-sm sm:text-xs bg-white border border-slate-300 rounded-md placeholder:text-xs focus:outline-none focus:border-blue-600"
               />
             </div>
 
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as TaxStatusFilter)}
-              className="h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
-            >
-              <option value="ALL">Mọi tình trạng thuế</option>
-              <option value="HOAT_DONG">Đang hoạt động</option>
-              <option value="RUI_RO_CAO">Rủi ro cao</option>
-              <option value="TAM_NGUNG">Tạm ngừng</option>
-              <option value="CHUA_XAC_THUC">Chưa xác thực GDT</option>
-            </select>
+            <div className="grid grid-cols-2 sm:contents gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as TaxStatusFilter)}
+                className="w-full sm:w-auto h-10 sm:h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
+              >
+                <option value="ALL">Mọi tình trạng thuế</option>
+                <option value="HOAT_DONG">Đang hoạt động</option>
+                <option value="RUI_RO_CAO">Rủi ro cao</option>
+                <option value="TAM_NGUNG">Tạm ngừng</option>
+                <option value="CHUA_XAC_THUC">Chưa xác thực GDT</option>
+              </select>
 
-            <select
-              value={provinceFilter}
-              onChange={(e) => setProvinceFilter(e.target.value)}
-              className="h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md max-w-[190px]"
-            >
-              <option value="ALL">Tất cả Tỉnh / Thành phố</option>
-              {provinceOptions.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
+              <select
+                value={provinceFilter}
+                onChange={(e) => setProvinceFilter(e.target.value)}
+                className="w-full sm:w-auto h-10 sm:h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md sm:max-w-[190px]"
+              >
+                <option value="ALL">Tất cả Tỉnh / Thành phố</option>
+                {provinceOptions.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
 
-            <select
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value as DateRangeFilter)}
-              className="h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
-            >
-              <option value="ALL">Mọi ngày cập nhật</option>
-              <option value="TODAY">Cập nhật hôm nay</option>
-              <option value="7D">7 ngày gần đây</option>
-              <option value="30D">30 ngày gần đây</option>
-            </select>
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as DateRangeFilter)}
+                className="w-full sm:w-auto h-10 sm:h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md"
+              >
+                <option value="ALL">Mọi ngày cập nhật</option>
+                <option value="TODAY">Cập nhật hôm nay</option>
+                <option value="7D">7 ngày gần đây</option>
+                <option value="30D">30 ngày gần đây</option>
+              </select>
+
+              <select
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value) as 50 | 100)}
+                className="w-full sm:w-auto h-10 sm:h-8 px-2 text-xs bg-white border border-slate-300 rounded-md font-mono sm:ml-auto"
+              >
+                <option value={50}>50 dòng</option>
+                <option value={100}>100 dòng</option>
+              </select>
+            </div>
 
             {permissions.isPrimaryAdmin && (
-              <label className="inline-flex items-center gap-1.5 text-xs text-red-800 font-medium px-2.5 h-8 bg-red-50/70 border border-red-200 rounded-md cursor-pointer select-none">
+              <label className="inline-flex items-center gap-1.5 text-xs text-red-800 font-medium px-2.5 min-h-[38px] sm:min-h-0 sm:h-8 bg-red-50/70 border border-red-200 rounded-md cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={riskOnly}
@@ -666,15 +677,6 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                 Chỉ hiện cảnh báo Vi phạm / Giải thể
               </label>
             )}
-
-            <select
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value) as 50 | 100)}
-              className="h-8 px-2 text-xs bg-white border border-slate-300 rounded-md font-mono ml-auto"
-            >
-              <option value={50}>50 dòng</option>
-              <option value={100}>100 dòng</option>
-            </select>
           </div>
 
           {/* Thanh thao tác cho các dòng đã chọn */}
@@ -820,7 +822,214 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            {/* Giao diện thẻ gọn trên Mobile (< md) */}
+            <div className="md:hidden">
+              <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none min-h-[32px]">
+                  <input
+                    type="checkbox"
+                    checked={allOnPageSelected}
+                    onChange={toggleSelectAllOnPage}
+                    className="w-4 h-4 rounded border-slate-300 text-blue-700"
+                  />
+                  <span>Chọn tất cả trang này ({paginatedRecords.length})</span>
+                </label>
+                <span className="font-mono tabular-nums text-[11px] text-slate-500">
+                  {filteredRecords.length} MST
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-200">
+                {paginatedRecords.map((r) => {
+                  const checked = selectedMsts.has(r.mst);
+                  const emailRec = internalEmails[r.mst];
+                  const phoneRec = internalPhones[r.mst];
+                  const mainIndustry = splitMainIndustry(r.data?.nganhNgheChinh);
+
+                  return (
+                    <div
+                      key={r.mst}
+                      className={`p-3.5 space-y-2 text-xs ${
+                        permissions.isPrimaryAdmin && r.dkkdRiskFlag ? 'bg-red-50/35' : 'bg-white'
+                      }`}
+                    >
+                      {/* Hàng 1: Checkbox + MST + Tình trạng thuế */}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelectOne(r.mst)}
+                            aria-label={`Chọn MST ${r.mst}`}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-700 shrink-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => onOpenDetailFromCache(r)}
+                            className="text-sm font-mono font-bold text-blue-700 hover:text-blue-900 hover:underline cursor-pointer"
+                          >
+                            {r.mst}
+                          </button>
+                        </div>
+
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            r.data?.mucDoRuiRo === 'HOAT_DONG'
+                              ? 'text-emerald-700'
+                              : r.data?.mucDoRuiRo === 'RUI_RO_CAO'
+                                ? 'text-red-700'
+                                : r.data?.mucDoRuiRo === 'TAM_NGUNG'
+                                  ? 'text-amber-700'
+                                  : 'text-slate-600'
+                          }`}
+                        >
+                          {r.data?.mucDoRuiRo === 'HOAT_DONG'
+                            ? 'Đang hoạt động'
+                            : r.data?.mucDoRuiRo === 'RUI_RO_CAO'
+                              ? 'Rủi ro cao'
+                              : r.data?.mucDoRuiRo === 'TAM_NGUNG'
+                                ? 'Tạm ngừng'
+                                : 'Chưa xác thực'}
+                        </span>
+                      </div>
+
+                      {/* Tên doanh nghiệp & ĐDPL */}
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenDetailFromCache(r)}
+                          className="text-left font-semibold text-[13px] text-slate-900 leading-snug break-words cursor-pointer"
+                        >
+                          {r.data?.tenChinhThuc || '—'}
+                        </button>
+                        {(r.data?.nguoiDaiDien || r.data?.ngayDangKy) && (
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 mt-0.5">
+                            {r.data?.nguoiDaiDien && <span>ĐDPL: {r.data.nguoiDaiDien}</span>}
+                            {r.data?.ngayDangKy && (
+                              <span className="font-mono">ĐK: {r.data.ngayDangKy}</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Mã ngành chính */}
+                      {mainIndustry && (
+                        <div className="text-[11px] leading-snug text-slate-700 bg-slate-50 border border-slate-200/80 rounded px-2.5 py-1.5">
+                          <span className="text-slate-400 mr-1">Ngành chính:</span>
+                          {mainIndustry.code && (
+                            <span className="font-mono font-semibold tabular-nums text-blue-800 mr-1.5">
+                              {mainIndustry.code}
+                            </span>
+                          )}
+                          <span>{mainIndustry.name}</span>
+                        </div>
+                      )}
+
+                      {/* Email & SĐT tuân thủ RBAC */}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                        <div>
+                          {!permissions.canViewEmail ? (
+                            <button
+                              type="button"
+                              onClick={() => onLockedContactClick('Email')}
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-blue-700 font-mono cursor-pointer"
+                            >
+                              <Lock className="w-3 h-3 shrink-0" />
+                              {getMaskedEmailPlaceholder()}
+                            </button>
+                          ) : emailRec?.email ? (
+                            <div className="inline-flex items-center gap-1 text-[11px] text-slate-800 break-all">
+                              <Mail className="w-3 h-3 text-blue-600 shrink-0" />
+                              <span>{emailRec.email}</span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDetailFromCache(r)}
+                              className="text-[11px] text-slate-400 hover:text-blue-700 cursor-pointer"
+                            >
+                              + Thêm email
+                            </button>
+                          )}
+                        </div>
+
+                        <div>
+                          {!permissions.canViewPhone ? (
+                            <button
+                              type="button"
+                              onClick={() => onLockedContactClick('Số điện thoại')}
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-blue-700 font-mono cursor-pointer"
+                            >
+                              <Lock className="w-3 h-3 shrink-0" />
+                              {getMaskedPhonePlaceholder()}
+                            </button>
+                          ) : phoneRec?.phone ? (
+                            <div className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-800 font-medium">
+                              <Phone className="w-3 h-3 text-emerald-600 shrink-0" />
+                              <span>{phoneRec.phone}</span>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onOpenDetailFromCache(r)}
+                              className="text-[11px] text-slate-400 hover:text-blue-700 cursor-pointer"
+                            >
+                              + Thêm SĐT
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Địa chỉ & Cơ quan thuế */}
+                      {(r.data?.diaChi || r.dkkdDiaDiem || r.data?.coQuanThue) && (
+                        <div className="text-[11px] text-slate-600 leading-snug break-words space-y-0.5">
+                          <div>{r.data?.diaChi || r.dkkdDiaDiem}</div>
+                          {r.data?.coQuanThue && (
+                            <div className="text-slate-500">{r.data.coQuanThue}</div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Chân thẻ: Nguồn + Thời gian cập nhật */}
+                      <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`font-semibold ${
+                              permissions.isPrimaryAdmin && r.updatedSource === 'DKKD_SCAN'
+                                ? 'text-blue-700'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {permissions.isPrimaryAdmin && r.updatedSource === 'DKKD_SCAN'
+                              ? 'Quét ĐKKD'
+                              : r.source}
+                          </span>
+                          {permissions.isPrimaryAdmin && r.dkkdTab && (
+                            <span className={r.dkkdRiskFlag ? 'text-red-700 font-medium' : ''}>
+                              · {DKKD_TAB_MAP[r.dkkdTab]?.shortLabel || r.dkkdTab}
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono tabular-nums text-[10px] text-slate-400 shrink-0">
+                          {r.fetchedAt
+                            ? new Date(r.fetchedAt).toLocaleString('vi-VN', {
+                                day: '2-digit',
+                                month: '2-digit',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bảng Desktop (>= md) */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-semibold text-slate-600">
@@ -1068,18 +1277,18 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
             </div>
 
             {/* Phân trang */}
-            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-mono tabular-nums">
+            <div className="px-3.5 sm:px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-slate-600 font-mono tabular-nums">
               <span>
                 Hiển thị {(currentPage - 1) * pageSize + 1}–
                 {Math.min(currentPage * pageSize, filteredRecords.length)} / {filteredRecords.length}{' '}
                 MST trong Kho DB
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between sm:justify-end gap-2">
                 <button
                   type="button"
                   disabled={currentPage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="px-2.5 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+                  className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
                 >
                   ‹ Trước
                 </button>
@@ -1090,7 +1299,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
                   type="button"
                   disabled={currentPage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="px-2.5 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+                  className="min-h-[38px] sm:min-h-0 px-3 sm:px-2.5 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
                 >
                   Sau ›
                 </button>

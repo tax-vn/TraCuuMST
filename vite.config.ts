@@ -16,8 +16,8 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'TraCuuMST Pro — Tra cứu MST & Rủi ro Hóa đơn',
-          short_name: 'TraCuuMST',
+          name: 'Tra Cứu MST — Tra cứu MST & Rủi ro Hóa đơn',
+          short_name: 'Tra Cứu MST',
           description:
             'Ứng dụng tra cứu Mã số thuế hàng loạt từ Tổng cục Thuế & VietQR, cảnh báo rủi ro hóa đơn đầu vào và quản lý Kho DB MST.',
           theme_color: '#1d4ed8',
