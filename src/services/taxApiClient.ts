@@ -179,6 +179,11 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
       supportsLocalSession: Boolean(data.supportsLocalSession),
       supportsDkkdScan: Boolean(data.supportsDkkdScan),
       supportsDkkdPdf: Boolean(data.supportsDkkdPdf),
+      supportsDkkdCronBuffer: Boolean(data.supportsDkkdCronBuffer),
+      hasDkkdKv: Boolean(data.hasDkkdKv),
+      dkkdBufferCount:
+        typeof data.dkkdBufferCount === 'number' ? data.dkkdBufferCount : 0,
+      lastDkkdCronAt: data.lastDkkdCronAt || null,
       timestamp: data.timestamp || new Date().toISOString(),
     };
   } catch (err) {

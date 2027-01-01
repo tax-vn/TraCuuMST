@@ -7,9 +7,11 @@ import {
   type CompanyPhoneRecord,
   type DkkdAnnouncementRaw,
   type DkkdAnnouncementRecord,
+  type DkkdBufferStatus,
   type DkkdEnrichProvider,
   type DkkdScanLogRecord,
   type DkkdScanMode,
+  type DkkdScanStrategy,
   type DkkdTabId,
   type EffectivePermissions,
 } from '../types';
@@ -21,13 +23,34 @@ import {
 import {
   DkkdSyncEngine,
   extractSingleAnnouncementPdf,
+  fetchDkkdBufferFromWorker,
   fetchDkkdTabFromWorker,
+  triggerDkkdServerCronRun,
   type DkkdSyncProgress,
 } from '../services/dkkdSyncService';
 import { resolveWorkerBaseUrl, sleepWithAbort } from '../services/taxApiClient';
 import { isPrimaryAdminEmail } from '../utils/contactMasker';
 
 const SESSION_COOKIE_KEY = 'tracuumst_dkkd_session_cookie_v1';
+const LAST_BUFFER_SYNC_KEY = 'tracuumst_dkkd_last_buffer_sync_v1';
+
+function loadLastBufferSyncedAt(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(LAST_BUFFER_SYNC_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastBufferSyncedAt(iso: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_BUFFER_SYNC_KEY, iso);
+  } catch {
+    // ignore
+  }
+}
 
 function loadSessionDkkdCookie(): string {
   if (typeof window === 'undefined') return '';
@@ -49,11 +72,12 @@ function saveSessionDkkdCookie(val: string): void {
   }
 }
 
-export type AutoScanIntervalMinutes = 0 | 30 | 60;
+export type AutoScanIntervalMinutes = 0 | 15 | 30 | 60;
 
 export interface DkkdAutoScanConfig {
   autoScanOnStartup: boolean;
   selectedTabs: DkkdTabId[];
+  scanStrategy: DkkdScanStrategy;
   pagesPerTab: number;
   enrichProvider: DkkdEnrichProvider;
   autoLookupTax: boolean;
@@ -61,6 +85,23 @@ export interface DkkdAutoScanConfig {
   skipExistingInDb: boolean;
   autoIntervalMin: AutoScanIntervalMinutes;
 }
+
+const INITIAL_BUFFER_STATUS: DkkdBufferStatus = {
+  loading: false,
+  reachable: false,
+  hasKv: false,
+  retentionDays: 7,
+  maxItems: 3000,
+  updatedAt: null,
+  lastCronAt: null,
+  lastCronStatus: 'idle',
+  lastCronAdded: 0,
+  lastCronScannedTabs: 0,
+  totalCronRuns: 0,
+  totalStored: 0,
+  newSinceCount: 0,
+  tabCounts: {},
+};
 
 const STORAGE_KEY = 'tracuumst_dkkd_auto_config_v1';
 
@@ -95,6 +136,7 @@ function loadPersistedDkkdConfig(defaultProvider: DkkdEnrichProvider): DkkdAutoS
   const fallback: DkkdAutoScanConfig = {
     autoScanOnStartup: true,
     selectedTabs: DEFAULT_SELECTED_TABS,
+    scanStrategy: 'page1_plus_247',
     pagesPerTab: 1,
     enrichProvider: defaultProvider,
     autoLookupTax: true,
@@ -111,8 +153,10 @@ function loadPersistedDkkdConfig(defaultProvider: DkkdEnrichProvider): DkkdAutoS
     const tabs = Array.isArray(parsed.selectedTabs)
       ? parsed.selectedTabs.filter((t): t is DkkdTabId => VALID_TAB_SET.has(String(t)))
       : DEFAULT_SELECTED_TABS;
-    const interval =
-      parsed.autoIntervalMin === 30 || parsed.autoIntervalMin === 60
+    const interval: AutoScanIntervalMinutes =
+      parsed.autoIntervalMin === 15 ||
+      parsed.autoIntervalMin === 30 ||
+      parsed.autoIntervalMin === 60
         ? parsed.autoIntervalMin
         : 0;
     const provider: DkkdEnrichProvider =
@@ -126,11 +170,18 @@ function loadPersistedDkkdConfig(defaultProvider: DkkdEnrichProvider): DkkdAutoS
       typeof parsed.pagesPerTab === 'number' && parsed.pagesPerTab >= 1 && parsed.pagesPerTab <= 5
         ? Math.floor(parsed.pagesPerTab)
         : 1;
+    const scanStrategy: DkkdScanStrategy =
+      parsed.scanStrategy === 'page1_plus_247' ||
+      parsed.scanStrategy === 'public_multi_slice' ||
+      parsed.scanStrategy === 'cookie_pages_2_5'
+        ? parsed.scanStrategy
+        : 'page1_plus_247';
 
     return {
       autoScanOnStartup:
         typeof parsed.autoScanOnStartup === 'boolean' ? parsed.autoScanOnStartup : true,
       selectedTabs: tabs.length > 0 ? tabs : DEFAULT_SELECTED_TABS,
+      scanStrategy,
       pagesPerTab: pages,
       enrichProvider: provider,
       autoLookupTax:
@@ -214,6 +265,11 @@ export function useDkkdAutoScanner({
   const [countdownSec, setCountdownSec] = useState<number>(0);
   const [isStartupRun, setIsStartupRun] = useState<boolean>(false);
   const [startupBannerText, setStartupBannerText] = useState<string>('');
+  const [bufferStatus, setBufferStatus] = useState<DkkdBufferStatus>(INITIAL_BUFFER_STATUS);
+  const [runningServerCron, setRunningServerCron] = useState<boolean>(false);
+  const [lastBufferSyncedAt, setLastBufferSyncedAt] = useState<string | null>(() =>
+    loadLastBufferSyncedAt(),
+  );
 
   const engineRef = useRef<DkkdSyncEngine>(new DkkdSyncEngine());
   const workerAbortRef = useRef<AbortController | null>(null);
@@ -228,8 +284,10 @@ export function useDkkdAutoScanner({
   dkkdCookieRef.current = dkkdSessionCookie;
   const canUseDkkdRef = useRef(canUseDkkd);
   canUseDkkdRef.current = canUseDkkd;
+  const lastBufferSyncedAtRef = useRef(lastBufferSyncedAt);
+  lastBufferSyncedAtRef.current = lastBufferSyncedAt;
 
-  const isBusy = fetchingWorker || syncProgress.running;
+  const isBusy = fetchingWorker || syncProgress.running || runningServerCron;
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
 
@@ -265,6 +323,29 @@ export function useDkkdAutoScanner({
     }
   }, []);
 
+  const refreshBufferStatus = useCallback(async () => {
+    if (!canUseDkkdRef.current) return;
+    const { baseUrl } = resolveWorkerBaseUrl(settingsRef.current);
+    if (!baseUrl) {
+      setBufferStatus(INITIAL_BUFFER_STATUS);
+      return;
+    }
+    setBufferStatus((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await fetchDkkdBufferFromWorker({
+        settings: settingsRef.current,
+        since: lastBufferSyncedAtRef.current,
+        tabs: configRef.current.selectedTabs,
+        summaryOnly: true,
+      });
+      if (!canUseDkkdRef.current) return;
+      setBufferStatus(res.status);
+    } catch {
+      if (!canUseDkkdRef.current) return;
+      setBufferStatus((prev) => ({ ...prev, loading: false }));
+    }
+  }, []);
+
   // Khi mất quyền quản trị chính (đăng xuất / tài khoản con) -> dừng ngay mọi tiến trình và xóa sạch state ĐKKD
   useEffect(() => {
     if (!canUseDkkd) {
@@ -280,10 +361,13 @@ export function useDkkdAutoScanner({
       setCountdownSec(0);
       setIsStartupRun(false);
       setStartupBannerText('');
+      setBufferStatus(INITIAL_BUFFER_STATUS);
+      setRunningServerCron(false);
       return;
     }
     void reloadLocalData();
-  }, [canUseDkkd, reloadLocalData]);
+    void refreshBufferStatus();
+  }, [canUseDkkd, reloadLocalData, refreshBufferStatus]);
 
   // Nạp danh bạ Email/SĐT bảo mật cho các MST đang nằm trong nhật ký ĐKKD
   useEffect(() => {
@@ -390,6 +474,117 @@ export function useDkkdAutoScanner({
     ],
   );
 
+  const syncFrom247Buffer = useCallback(
+    async (opts?: { forceAll?: boolean; triggeredByStartup?: boolean }) => {
+      if (!canUseDkkdRef.current || isBusyRef.current) return;
+      const curCfg = configRef.current;
+      const curSettings = settingsRef.current;
+
+      setWorkerErrorBanner(null);
+      setFetchingWorker(true);
+      setWorkerStageText('Đang tải dữ liệu từ Kho gom ngầm 24/7 trên Cloudflare...');
+      const controller = new AbortController();
+      workerAbortRef.current = controller;
+
+      let resItems: DkkdAnnouncementRaw[] = [];
+      let statusSnapshot: DkkdBufferStatus | null = null;
+
+      try {
+        const res = await fetchDkkdBufferFromWorker({
+          settings: curSettings,
+          since: opts?.forceAll ? null : lastBufferSyncedAtRef.current,
+          tabs: curCfg.selectedTabs,
+          limit: 1200,
+          summaryOnly: false,
+          signal: controller.signal,
+        });
+        statusSnapshot = res.status;
+        setBufferStatus(res.status);
+        resItems = res.items;
+      } finally {
+        setFetchingWorker(false);
+        setWorkerStageText('');
+        workerAbortRef.current = null;
+      }
+
+      if (!canUseDkkdRef.current) return;
+
+      if (!statusSnapshot || !statusSnapshot.reachable) {
+        if (!opts?.triggeredByStartup) {
+          onNotify(
+            'err',
+            statusSnapshot?.error || 'Không thể kết nối tới Kho gom 24/7 trên Worker.',
+          );
+        }
+        return;
+      }
+
+      if (resItems.length === 0) {
+        if (!opts?.triggeredByStartup) {
+          onNotify(
+            'info',
+            statusSnapshot.totalStored > 0
+              ? 'Toàn bộ bố cáo trong Kho gom 24/7 đã được đồng bộ gần nhất. Bạn có thể bấm "Chạy gom ngay trên Server" hoặc quét trực tiếp.'
+              : 'Kho gom 24/7 hiện chưa có bố cáo nào. Hãy bấm "Chạy gom ngay trên Server" để nạp lượt đầu tiên.',
+          );
+        }
+        return;
+      }
+
+      const tabsFromItems = Array.from(new Set(resItems.map((i) => i.tabId)));
+      const syncMarker = statusSnapshot.updatedAt || new Date().toISOString();
+
+      await runSyncPipeline(
+        resItems,
+        tabsFromItems.length > 0 ? tabsFromItems : curCfg.selectedTabs,
+        'CRON_BUFFER',
+        opts,
+      );
+
+      saveLastBufferSyncedAt(syncMarker);
+      setLastBufferSyncedAt(syncMarker);
+      void refreshBufferStatus();
+    },
+    [onNotify, refreshBufferStatus, runSyncPipeline],
+  );
+
+  const runServerCronNow = useCallback(async () => {
+    if (!canUseDkkdRef.current || isBusyRef.current) return;
+    setRunningServerCron(true);
+    setWorkerErrorBanner(null);
+    setWorkerStageText('Đang kích hoạt Cloudflare Worker gom 7 TAB vào Kho 24/7...');
+    const controller = new AbortController();
+    workerAbortRef.current = controller;
+
+    try {
+      const res = await triggerDkkdServerCronRun({
+        settings: settingsRef.current,
+        tabs: configRef.current.selectedTabs,
+        signal: controller.signal,
+      });
+
+      if (!canUseDkkdRef.current) return;
+      await refreshBufferStatus();
+
+      if (!res.ok) {
+        onNotify('err', res.error || 'Chạy gom ngầm trên Cloudflare Server thất bại.');
+        return;
+      }
+
+      const kvNote = res.persistedToKv
+        ? 'Đã lưu vào Cloudflare KV 24/7'
+        : 'Chưa gắn KV DKKD_KV (chỉ lưu tạm trên RAM Worker)';
+      onNotify(
+        'ok',
+        `Cloudflare Server đã gom xong ${res.scannedTabs}/${res.requestedTabs} TAB (${res.totalFetched} bố cáo, +${res.addedCount} mới · tổng kho ${res.totalStored}). ${kvNote}.`,
+      );
+    } finally {
+      setRunningServerCron(false);
+      setWorkerStageText('');
+      workerAbortRef.current = null;
+    }
+  }, [onNotify, refreshBufferStatus]);
+
   const startWorkerScan = useCallback(
     async (opts?: { triggeredByStartup?: boolean }) => {
       if (!canUseDkkdRef.current || isBusyRef.current) return;
@@ -405,7 +600,9 @@ export function useDkkdAutoScanner({
 
       if (opts?.triggeredByStartup) {
         setIsStartupRun(true);
-        setStartupBannerText('Đang tự động quét Bố cáo ĐKKD khi khởi động hệ thống...');
+        setStartupBannerText(
+          'Đang tự động kéo Kho gom 24/7 & quét Trang 1 Bố cáo ĐKKD khi khởi động...',
+        );
       }
 
       setWorkerErrorBanner(null);
@@ -414,24 +611,66 @@ export function useDkkdAutoScanner({
       workerAbortRef.current = controller;
 
       const collected: DkkdAnnouncementRaw[] = [];
+      const seenCollectedKeys = new Set<string>();
       const scannedTabsOk: DkkdTabId[] = [];
       let firstFatalError: { code?: string; message: string } | null = null;
       let paginationLoginWarning = '';
+      let bufferPulledCount = 0;
+      let bufferSyncMarker: string | null = null;
+      let sliceAddedTotal = 0;
+      let sliceInfoNote = '';
+
+      const pushUniqueItems = (items: DkkdAnnouncementRaw[]) => {
+        for (const item of items) {
+          const key = `${item.mst}|${item.tabId}|${item.thoiGian}`;
+          if (seenCollectedKeys.has(key)) continue;
+          seenCollectedKeys.add(key);
+          collected.push(item);
+        }
+      };
+
       const activeDkkdCookie = dkkdCookieRef.current;
+      const strategy = curCfg.scanStrategy || 'page1_plus_247';
+      const useCookiePages = strategy === 'cookie_pages_2_5' && curCfg.pagesPerTab > 1;
+      const usePublicMultiSlice = strategy === 'public_multi_slice';
 
       try {
+        // 1. Với chế độ 0 cần đăng nhập: tự kéo trước các bố cáo mới tích lũy trong Kho gom ngầm 24/7
+        if (!useCookiePages) {
+          setWorkerStageText('Đang kiểm tra Kho gom ngầm 24/7 trên Cloudflare...');
+          const bufRes = await fetchDkkdBufferFromWorker({
+            settings: curSettings,
+            since: lastBufferSyncedAtRef.current,
+            tabs: curCfg.selectedTabs,
+            limit: 1200,
+            summaryOnly: false,
+            signal: controller.signal,
+          });
+          if (bufRes.status.reachable) {
+            setBufferStatus(bufRes.status);
+            if (bufRes.items.length > 0) {
+              bufferPulledCount = bufRes.items.length;
+              bufferSyncMarker = bufRes.status.updatedAt || new Date().toISOString();
+              pushUniqueItems(bufRes.items);
+              for (const it of bufRes.items) {
+                if (!scannedTabsOk.includes(it.tabId)) scannedTabsOk.push(it.tabId);
+              }
+            }
+          }
+        }
+
+        // 2. Quét trực tiếp các TAB đã chọn trên cổng ĐKKD
         for (let tabIdx = 0; tabIdx < curCfg.selectedTabs.length; tabIdx++) {
           const tab = curCfg.selectedTabs[tabIdx];
           if (controller.signal.aborted || !canUseDkkdRef.current) break;
 
-          // Giãn cách nhẹ giữa các TAB để tránh cổng ĐKKD giới hạn tần suất (HTTP 429)
           if (tabIdx > 0) {
-            await sleepWithAbort(450, controller.signal).catch(() => {});
+            await sleepWithAbort(420, controller.signal).catch(() => {});
             if (controller.signal.aborted || !canUseDkkdRef.current) break;
           }
 
-          if (curCfg.pagesPerTab > 1) {
-            // Ưu tiên quét liền mạch Trang 1..N trên CÙNG 1 phiên ASP.NET qua POST /api/dkkd-scan
+          if (useCookiePages) {
+            // Chế độ tùy chọn: Quét Trang 1..N bằng Cookie phiên ĐKKD
             setWorkerStageText(
               `Đang quét ${DKKD_TAB_MAP[tab].label} (Trang 1 → ${curCfg.pagesPerTab})...`,
             );
@@ -452,77 +691,63 @@ export function useDkkdAutoScanner({
                   message: batchRes.error || `Không quét được TAB ${DKKD_TAB_MAP[tab].label}.`,
                 };
               }
-              if (
-                batchRes.code === 'WORKER_MISSING' ||
-                batchRes.code === 'WORKER_OUTDATED'
-              ) {
+              if (batchRes.code === 'WORKER_MISSING' || batchRes.code === 'WORKER_OUTDATED') {
                 break;
               }
               continue;
             }
 
             if (!scannedTabsOk.includes(tab)) scannedTabsOk.push(tab);
-            collected.push(...batchRes.items);
+            pushUniqueItems(batchRes.items);
 
             if (batchRes.loginRequiredForPagination || batchRes.code === 'DKKD_LOGIN_REQUIRED') {
               paginationLoginWarning =
                 batchRes.warning ||
-                'Cổng bocaodientu.dkkd.gov.vn yêu cầu đăng nhập tài khoản VNeID/ĐKKD để chuyển sang Trang 2 trở đi. Hệ thống đã quét xong Trang 1; hãy dán Cookie phiên ĐKKD vào mục "Cookie phiên ĐKKD" (hoặc dùng Bookmarklet Quét Tự Động 1–5 trang ngay trên trình duyệt đang mở ĐKKD).';
+                'Cổng bocaodientu.dkkd.gov.vn yêu cầu đăng nhập tài khoản VNeID/ĐKKD để chuyển sang Trang 2 trở đi. Hệ thống đã lấy xong Trang 1; bạn có thể chuyển sang chế độ "Trang 1 mới nhất + Kho gom 24/7" (không cần đăng nhập) hoặc dán Cookie phiên ĐKKD.';
+              continue;
+            }
+          } else if (usePublicMultiSlice) {
+            // Chế độ Quét sâu không cần đăng nhập (Trang 1 toàn quốc + phân mảnh bộ lọc công khai)
+            setWorkerStageText(
+              `Đang quét sâu ${DKKD_TAB_MAP[tab].label} (Trang 1 + lát khu vực công khai)...`,
+            );
+            const sliceRes = await fetchDkkdTabFromWorker({
+              settings: curSettings,
+              tab,
+              page: 1,
+              scanStrategy: 'multi_slice',
+              sliceLimit: 6,
+              signal: controller.signal,
+            });
+
+            if (!sliceRes.ok) {
+              if (!firstFatalError) {
+                firstFatalError = {
+                  code: sliceRes.code,
+                  message: sliceRes.error || `Không quét được TAB ${DKKD_TAB_MAP[tab].label}.`,
+                };
+              }
+              if (sliceRes.code === 'WORKER_MISSING' || sliceRes.code === 'WORKER_OUTDATED') {
+                break;
+              }
               continue;
             }
 
-            // Trường hợp Worker đang chạy bản cũ (không trả về pagesScanned) -> tự động quét nối tiếp Trang 2..N
-            if (!Array.isArray(batchRes.pagesScanned) && batchRes.hasNextPage) {
-              for (let page = 2; page <= curCfg.pagesPerTab; page++) {
-                if (controller.signal.aborted || !canUseDkkdRef.current) break;
-                await sleepWithAbort(600, controller.signal).catch(() => {});
-                if (controller.signal.aborted || !canUseDkkdRef.current) break;
-
-                setWorkerStageText(
-                  `Đang quét ${DKKD_TAB_MAP[tab].label} (Trang ${page}/${curCfg.pagesPerTab})...`,
-                );
-                const pageRes = await fetchDkkdTabFromWorker({
-                  settings: curSettings,
-                  tab,
-                  page,
-                  dkkdCookie: activeDkkdCookie,
-                  signal: controller.signal,
-                });
-
-                if (
-                  pageRes.loginRequiredForPagination ||
-                  pageRes.code === 'DKKD_LOGIN_REQUIRED' ||
-                  (pageRes.ok && pageRes.items.length === 0 && !pageRes.hasNextPage)
-                ) {
-                  paginationLoginWarning =
-                    pageRes.warning ||
-                    pageRes.error ||
-                    'Cổng bocaodientu.dkkd.gov.vn yêu cầu đăng nhập tài khoản VNeID/ĐKKD để chuyển sang Trang 2 trở đi. Hệ thống đã lấy xong Trang 1; hãy dán Cookie phiên ĐKKD (hoặc dùng Bookmarklet Quét Tự Động 1–5 trang trên trình duyệt đã đăng nhập ĐKKD).';
-                  break;
-                }
-
-                if (!pageRes.ok) {
-                  if (!firstFatalError) {
-                    firstFatalError = {
-                      code: pageRes.code,
-                      message: pageRes.error || `Không quét được Trang ${page} của ${DKKD_TAB_MAP[tab].label}.`,
-                    };
-                  }
-                  break;
-                }
-
-                collected.push(...pageRes.items);
-                if (!pageRes.hasNextPage) break;
-              }
+            if (!scannedTabsOk.includes(tab)) scannedTabsOk.push(tab);
+            pushUniqueItems(sliceRes.items);
+            if (typeof sliceRes.sliceAddedCount === 'number') {
+              sliceAddedTotal += sliceRes.sliceAddedCount;
+            }
+            if (!sliceInfoNote && sliceRes.sliceNote) {
+              sliceInfoNote = sliceRes.sliceNote;
             }
           } else {
-            // Quét Trang 1
-            setWorkerStageText(`Đang quét ${DKKD_TAB_MAP[tab].label} (Trang 1/1)...`);
+            // Chế độ mặc định tối ưu: Quét Trang 1 mới nhất (không cần đăng nhập) kết hợp Kho 24/7
+            setWorkerStageText(`Đang quét ${DKKD_TAB_MAP[tab].label} (Trang 1 mới nhất)...`);
             const res = await fetchDkkdTabFromWorker({
               settings: curSettings,
               tab,
               page: 1,
-              dkkdCookie: activeDkkdCookie,
               signal: controller.signal,
             });
 
@@ -540,7 +765,7 @@ export function useDkkdAutoScanner({
             }
 
             if (!scannedTabsOk.includes(tab)) scannedTabsOk.push(tab);
-            collected.push(...res.items);
+            pushUniqueItems(res.items);
           }
         }
       } finally {
@@ -573,7 +798,7 @@ export function useDkkdAutoScanner({
         if (!opts?.triggeredByStartup) {
           onNotify(
             'info',
-            `Đã quét được ${collected.length} bố cáo Trang 1. Cổng ĐKKD yêu cầu đăng nhập tài khoản để mở Trang 2–${curCfg.pagesPerTab} — xem hướng dẫn ngay bên dưới.`,
+            `Đã quét được ${collected.length} bố cáo Trang 1. Cổng ĐKKD yêu cầu đăng nhập cho Trang 2–${curCfg.pagesPerTab} — khuyên dùng chế độ "Trang 1 + Kho gom 24/7" không cần đăng nhập.`,
           );
         }
       } else if (firstFatalError && collected.length > 0) {
@@ -581,6 +806,13 @@ export function useDkkdAutoScanner({
           code: firstFatalError.code,
           message: `Đã lấy được ${collected.length} bố cáo, nhưng một số TAB gặp trở ngại: ${firstFatalError.message}`,
         });
+      } else if (!opts?.triggeredByStartup && (bufferPulledCount > 0 || sliceAddedTotal > 0)) {
+        const notes: string[] = [];
+        if (bufferPulledCount > 0) notes.push(`+${bufferPulledCount} bố cáo từ Kho gom 24/7`);
+        if (sliceAddedTotal > 0) notes.push(`+${sliceAddedTotal} bố cáo từ lát khu vực công khai`);
+        onNotify('info', `Đã gộp ${collected.length} bố cáo duy nhất (${notes.join(' · ')}).`);
+      } else if (!opts?.triggeredByStartup && usePublicMultiSlice && sliceInfoNote) {
+        onNotify('info', sliceInfoNote);
       }
 
       if (collected.length === 0) {
@@ -596,11 +828,17 @@ export function useDkkdAutoScanner({
       await runSyncPipeline(
         collected,
         scannedTabsOk.length > 0 ? scannedTabsOk : curCfg.selectedTabs,
-        'WORKER',
+        bufferPulledCount > 0 && collected.length === bufferPulledCount ? 'CRON_BUFFER' : 'WORKER',
         opts,
       );
+
+      if (bufferSyncMarker) {
+        saveLastBufferSyncedAt(bufferSyncMarker);
+        setLastBufferSyncedAt(bufferSyncMarker);
+        void refreshBufferStatus();
+      }
     },
-    [onNotify, runSyncPipeline],
+    [onNotify, refreshBufferStatus, runSyncPipeline],
   );
 
   const startWorkerScanRef = useRef(startWorkerScan);
@@ -763,6 +1001,12 @@ export function useDkkdAutoScanner({
     isStartupRun,
     startupBannerText,
     dismissStartupBanner: () => setStartupBannerText(''),
+    bufferStatus,
+    runningServerCron,
+    lastBufferSyncedAt,
+    refreshBufferStatus,
+    syncFrom247Buffer,
+    runServerCronNow,
     startWorkerScan,
     runSyncPipeline,
     stopAll,

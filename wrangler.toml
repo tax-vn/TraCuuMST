@@ -10,5 +10,17 @@ keep_vars = true
 [ai]
 binding = "AI"
 
+# Lịch tự động gom Bố cáo ĐKKD Trang 1 (cả 7 TAB toàn quốc) mỗi 15 phút 24/7 kể cả khi tắt máy.
+[triggers]
+crons = ["*/15 * * * *"]
+
+# (Khuyến nghị — 0 VNĐ) Kho đệm cuốn chiếu 7 ngày cho dữ liệu gom ngầm 24/7:
+# Tạo 1 KV Namespace miễn phí trên Cloudflare Dashboard -> Storage & Databases -> KV,
+# rồi khai báo binding tại đây (bỏ dấu # ở 3 dòng dưới và điền ID thật) để giữ nguyên binding sau mỗi lần auto-deploy:
+# [[kv_namespaces]]
+# binding = "DKKD_KV"
+# id = "DIEN_KV_NAMESPACE_ID_CUA_BAN_VAO_DAY"
+
 [observability]
 enabled = true
+

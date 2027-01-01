@@ -159,6 +159,10 @@ export interface WorkerHealthResponse {
   supportsLocalSession?: boolean;
   supportsDkkdScan?: boolean;
   supportsDkkdPdf?: boolean;
+  supportsDkkdCronBuffer?: boolean;
+  hasDkkdKv?: boolean;
+  dkkdBufferCount?: number;
+  lastDkkdCronAt?: string | null;
   timestamp: string;
   error?: string;
 }
@@ -282,9 +286,44 @@ export type DkkdSyncStatus =
 
 export type DkkdPdfStatus = 'NONE' | 'FETCHING' | 'EXTRACTED' | 'FAILED';
 
-export type DkkdScanMode = 'WORKER' | 'PASTE' | 'PDF_UPLOAD';
+export type DkkdScanMode = 'WORKER' | 'CRON_BUFFER' | 'PASTE' | 'PDF_UPLOAD';
+
+export type DkkdScanStrategy = 'page1_plus_247' | 'public_multi_slice' | 'cookie_pages_2_5';
 
 export type DkkdEnrichProvider = ProviderMode | 'dkkd_only';
+
+export interface DkkdBufferStatus {
+  loading: boolean;
+  reachable: boolean;
+  outdatedWorker?: boolean;
+  hasKv: boolean;
+  retentionDays: number;
+  maxItems: number;
+  updatedAt: string | null;
+  lastCronAt: string | null;
+  lastCronStatus: 'idle' | 'ok' | 'partial' | 'error';
+  lastCronAdded: number;
+  lastCronScannedTabs: number;
+  totalCronRuns: number;
+  totalStored: number;
+  newSinceCount: number;
+  tabCounts: Partial<Record<DkkdTabId, number>>;
+  error?: string;
+}
+
+export interface DkkdCronRunResponse {
+  ok: boolean;
+  hasKv: boolean;
+  persistedToKv: boolean;
+  status?: 'ok' | 'partial' | 'error';
+  scannedTabs: number;
+  requestedTabs: number;
+  totalFetched: number;
+  addedCount: number;
+  totalStored: number;
+  updatedAt?: string;
+  error?: string;
+}
 
 export interface DkkdAnnouncementRaw {
   thoiGian: string;

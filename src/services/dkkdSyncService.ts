@@ -5,6 +5,8 @@ import {
   type CompanyPhoneRecord,
   type DkkdAnnouncementRaw,
   type DkkdAnnouncementRecord,
+  type DkkdBufferStatus,
+  type DkkdCronRunResponse,
   type DkkdEnrichProvider,
   type DkkdPdfExtractResult,
   type DkkdScanMode,
@@ -38,6 +40,12 @@ export interface DkkdWorkerScanResponse {
   page: number;
   pagesScanned?: number[];
   requestedPages?: number;
+  scanStrategy?: 'default' | 'multi_slice';
+  slicesAttempted?: number;
+  slicesSucceeded?: number;
+  sliceAddedCount?: number;
+  sliceLabels?: string[];
+  sliceNote?: string;
   totalFound: number;
   hasNextPage: boolean;
   loginRequiredForPagination?: boolean;
@@ -56,7 +64,7 @@ export interface DkkdWorkerScanResponse {
 
 /**
  * Gọi Cloudflare Worker endpoint /api/dkkd-scan.
- * - Khi quét nhiều trang (toPage > fromPage) hoặc có Cookie phiên ĐKKD: ưu tiên POST giữ nguyên 1 phiên ASP.NET (tự fallback về GET nếu Worker cũ).
+ * - Hỗ trợ chế độ Trang 1, phân mảnh công khai không đăng nhập (multi_slice), hoặc Cookie Trang 2–5.
  */
 export async function fetchDkkdTabFromWorker(params: {
   settings: AppSettings;
@@ -64,6 +72,8 @@ export async function fetchDkkdTabFromWorker(params: {
   page: number;
   fromPage?: number;
   toPage?: number;
+  scanStrategy?: 'default' | 'multi_slice';
+  sliceLimit?: number;
   dkkdCookie?: string;
   signal?: AbortSignal;
 }): Promise<DkkdWorkerScanResponse> {
@@ -71,6 +81,8 @@ export async function fetchDkkdTabFromWorker(params: {
   const fromPage = Math.max(1, params.fromPage ?? params.page ?? 1);
   const toPage = Math.max(fromPage, params.toPage ?? params.page ?? fromPage);
   const cleanCookie = (params.dkkdCookie || '').trim();
+  const scanStrategy = params.scanStrategy === 'multi_slice' ? 'multi_slice' : 'default';
+  const sliceLimit = params.sliceLimit ?? 6;
 
   if (!baseUrl) {
     return {
@@ -86,8 +98,11 @@ export async function fetchDkkdTabFromWorker(params: {
     };
   }
 
-  const usePost = toPage > fromPage || Boolean(cleanCookie);
-  const timeoutMs = Math.min(35000, 14000 + (toPage - fromPage) * 5000);
+  const usePost = toPage > fromPage || Boolean(cleanCookie) || scanStrategy === 'multi_slice';
+  const timeoutMs =
+    scanStrategy === 'multi_slice'
+      ? 35000
+      : Math.min(35000, 14000 + (toPage - fromPage) * 5000);
 
   const runRequest = async (method: 'GET' | 'POST'): Promise<Response> => {
     const controller = new AbortController();
@@ -108,6 +123,8 @@ export async function fetchDkkdTabFromWorker(params: {
             page: fromPage,
             fromPage,
             toPage,
+            scanStrategy,
+            ...(scanStrategy === 'multi_slice' ? { sliceLimit } : {}),
             ...(cleanCookie ? { dkkdCookie: cleanCookie } : {}),
           }),
           signal: controller.signal,
@@ -121,6 +138,10 @@ export async function fetchDkkdTabFromWorker(params: {
       if (toPage > fromPage) {
         qs.set('fromPage', String(fromPage));
         qs.set('toPage', String(toPage));
+      }
+      if (scanStrategy === 'multi_slice') {
+        qs.set('scanStrategy', 'multi_slice');
+        qs.set('sliceLimit', String(sliceLimit));
       }
       return await fetch(`${baseUrl}/api/dkkd-scan?${qs.toString()}`, {
         method: 'GET',
@@ -199,6 +220,12 @@ export async function fetchDkkdTabFromWorker(params: {
       page: typeof data.page === 'number' ? data.page : fromPage,
       pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : undefined,
       requestedPages: typeof data.requestedPages === 'number' ? data.requestedPages : undefined,
+      scanStrategy: data.scanStrategy,
+      slicesAttempted: typeof data.slicesAttempted === 'number' ? data.slicesAttempted : undefined,
+      slicesSucceeded: typeof data.slicesSucceeded === 'number' ? data.slicesSucceeded : undefined,
+      sliceAddedCount: typeof data.sliceAddedCount === 'number' ? data.sliceAddedCount : undefined,
+      sliceLabels: Array.isArray(data.sliceLabels) ? data.sliceLabels : undefined,
+      sliceNote: data.sliceNote,
       totalFound: items.length,
       hasNextPage: Boolean(data.hasNextPage),
       loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
@@ -221,6 +248,271 @@ export async function fetchDkkdTabFromWorker(params: {
         ? 'Quá thời gian chờ phản hồi từ cổng Bố cáo ĐKKD.'
         : 'Lỗi mạng hoặc CORS khi gọi Worker /api/dkkd-scan.',
     };
+  }
+}
+
+export interface DkkdBufferFetchResult {
+  status: DkkdBufferStatus;
+  items: DkkdAnnouncementRaw[];
+}
+
+/**
+ * Kéo danh sách hoặc trạng thái Kho đệm 24/7 (Cloudflare Cron + KV Rolling Buffer) từ GET /api/dkkd-buffer.
+ */
+export async function fetchDkkdBufferFromWorker(params: {
+  settings: AppSettings;
+  since?: string | null;
+  tabs?: DkkdTabId[];
+  limit?: number;
+  summaryOnly?: boolean;
+  signal?: AbortSignal;
+}): Promise<DkkdBufferFetchResult> {
+  const { baseUrl } = resolveWorkerBaseUrl(params.settings);
+  const emptyStatus: DkkdBufferStatus = {
+    loading: false,
+    reachable: false,
+    hasKv: false,
+    retentionDays: 7,
+    maxItems: 3000,
+    updatedAt: null,
+    lastCronAt: null,
+    lastCronStatus: 'idle',
+    lastCronAdded: 0,
+    lastCronScannedTabs: 0,
+    totalCronRuns: 0,
+    totalStored: 0,
+    newSinceCount: 0,
+    tabCounts: {},
+  };
+
+  if (!baseUrl) {
+    return {
+      status: {
+        ...emptyStatus,
+        error: 'Chưa cấu hình URL Cloudflare Worker.',
+      },
+      items: [],
+    };
+  }
+
+  const qs = new URLSearchParams();
+  if (params.summaryOnly) qs.set('summaryOnly', '1');
+  if (params.since) qs.set('since', params.since);
+  if (params.tabs && params.tabs.length > 0) qs.set('tabs', params.tabs.join(','));
+  if (typeof params.limit === 'number') qs.set('limit', String(params.limit));
+
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  params.signal?.addEventListener('abort', onParentAbort);
+  const timer = setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const res = await fetch(`${baseUrl}/api/dkkd-buffer?${qs.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    if (res.status === 404) {
+      return {
+        status: {
+          ...emptyStatus,
+          outdatedWorker: true,
+          error:
+            'Cloudflare Worker chưa cập nhật bản mới có Kho gom 24/7 (/api/dkkd-buffer). Hãy deploy lại Worker từ bản mã mới nhất.',
+        },
+        items: [],
+      };
+    }
+
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
+      return {
+        status: {
+          ...emptyStatus,
+          error: `Không đọc được Kho gom 24/7 (HTTP ${res.status}).`,
+        },
+        items: [],
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok?: boolean;
+      hasKv?: boolean;
+      retentionDays?: number;
+      maxItems?: number;
+      updatedAt?: string | null;
+      lastCronAt?: string | null;
+      lastCronStatus?: 'idle' | 'ok' | 'partial' | 'error';
+      lastCronAdded?: number;
+      lastCronScannedTabs?: number;
+      totalCronRuns?: number;
+      totalStored?: number;
+      newSinceCount?: number;
+      tabCounts?: Partial<Record<DkkdTabId, number>>;
+      items?: DkkdAnnouncementRaw[];
+      error?: string;
+    };
+
+    if (!data.ok) {
+      return {
+        status: {
+          ...emptyStatus,
+          error: data.error || 'Worker trả về lỗi khi đọc Kho gom 24/7.',
+        },
+        items: [],
+      };
+    }
+
+    const items: DkkdAnnouncementRaw[] = Array.isArray(data.items)
+      ? data.items.map((item) => ({
+          ...item,
+          pageNumber: item.pageNumber || 1,
+        }))
+      : [];
+
+    return {
+      status: {
+        loading: false,
+        reachable: true,
+        outdatedWorker: false,
+        hasKv: Boolean(data.hasKv),
+        retentionDays: typeof data.retentionDays === 'number' ? data.retentionDays : 7,
+        maxItems: typeof data.maxItems === 'number' ? data.maxItems : 3000,
+        updatedAt: data.updatedAt || null,
+        lastCronAt: data.lastCronAt || data.updatedAt || null,
+        lastCronStatus: data.lastCronStatus || 'idle',
+        lastCronAdded: typeof data.lastCronAdded === 'number' ? data.lastCronAdded : 0,
+        lastCronScannedTabs:
+          typeof data.lastCronScannedTabs === 'number' ? data.lastCronScannedTabs : 0,
+        totalCronRuns: typeof data.totalCronRuns === 'number' ? data.totalCronRuns : 0,
+        totalStored: typeof data.totalStored === 'number' ? data.totalStored : items.length,
+        newSinceCount:
+          typeof data.newSinceCount === 'number' ? data.newSinceCount : items.length,
+        tabCounts: data.tabCounts || {},
+      },
+      items,
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      status: {
+        ...emptyStatus,
+        error: isTimeout
+          ? 'Quá thời gian kiểm tra Kho gom 24/7.'
+          : 'Không thể kết nối tới Kho gom 24/7 trên Worker.',
+      },
+      items: [],
+    };
+  } finally {
+    clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onParentAbort);
+  }
+}
+
+/**
+ * Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Cloudflare Server (POST /api/dkkd-cron-run).
+ */
+export async function triggerDkkdServerCronRun(params: {
+  settings: AppSettings;
+  tabs?: DkkdTabId[];
+  signal?: AbortSignal;
+}): Promise<DkkdCronRunResponse> {
+  const { baseUrl } = resolveWorkerBaseUrl(params.settings);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      hasKv: false,
+      persistedToKv: false,
+      scannedTabs: 0,
+      requestedTabs: 0,
+      totalFetched: 0,
+      addedCount: 0,
+      totalStored: 0,
+      error: 'Chưa cấu hình URL Cloudflare Worker.',
+    };
+  }
+
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  params.signal?.addEventListener('abort', onParentAbort);
+  const timer = setTimeout(() => controller.abort(), 35000);
+
+  try {
+    const res = await fetch(`${baseUrl}/api/dkkd-cron-run`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(
+        params.tabs && params.tabs.length > 0 ? { tabs: params.tabs } : {},
+      ),
+      signal: controller.signal,
+    });
+
+    if (res.status === 404) {
+      return {
+        ok: false,
+        hasKv: false,
+        persistedToKv: false,
+        scannedTabs: 0,
+        requestedTabs: 0,
+        totalFetched: 0,
+        addedCount: 0,
+        totalStored: 0,
+        error:
+          'Worker hiện tại chưa cập nhật endpoint /api/dkkd-cron-run. Hãy deploy lại bản mã mới nhất.',
+      };
+    }
+
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return {
+        ok: false,
+        hasKv: false,
+        persistedToKv: false,
+        scannedTabs: 0,
+        requestedTabs: 0,
+        totalFetched: 0,
+        addedCount: 0,
+        totalStored: 0,
+        error: `Phản hồi không hợp lệ từ /api/dkkd-cron-run (HTTP ${res.status}).`,
+      };
+    }
+
+    const data = (await res.json()) as Partial<DkkdCronRunResponse>;
+    return {
+      ok: Boolean(data.ok),
+      hasKv: Boolean(data.hasKv),
+      persistedToKv: Boolean(data.persistedToKv),
+      status: data.status,
+      scannedTabs: data.scannedTabs || 0,
+      requestedTabs: data.requestedTabs || 0,
+      totalFetched: data.totalFetched || 0,
+      addedCount: data.addedCount || 0,
+      totalStored: data.totalStored || 0,
+      updatedAt: data.updatedAt,
+      error: data.error,
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      hasKv: false,
+      persistedToKv: false,
+      scannedTabs: 0,
+      requestedTabs: 0,
+      totalFetched: 0,
+      addedCount: 0,
+      totalStored: 0,
+      error: isTimeout
+        ? 'Quá thời gian chạy gom ngầm trên Cloudflare Worker.'
+        : 'Không thể kết nối tới Worker để chạy gom ngầm.',
+    };
+  } finally {
+    clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onParentAbort);
   }
 }
 

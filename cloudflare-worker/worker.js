@@ -49,7 +49,8 @@ const BROWSER_UA =
 const MAX_CAPTCHA_ATTEMPTS = 3;
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    void ctx;
     const corsHeaders = buildCorsHeaders(request, env);
 
     // Xử lý CORS Preflight
@@ -68,7 +69,7 @@ export default {
       );
     }
 
-    // Route 1: Kiểm tra kết nối & cấu hình Worker (bao gồm 3-Tier Vision CAPTCHA Pipeline)
+    // Route 1: Kiểm tra kết nối & cấu hình Worker (bao gồm 3-Tier Vision CAPTCHA & Kho gom 24/7 ĐKKD)
     if (pathname === '/api/health' && request.method === 'GET') {
       const hasCustomSolver = Boolean(
         env?.CAPTCHA_SOLVER_URL && String(env.CAPTCHA_SOLVER_URL).trim(),
@@ -84,6 +85,17 @@ export default {
         ...(hasGroqKey ? ['groq'] : []),
         ...(hasGeminiKey ? ['gemini'] : []),
       ];
+
+      const hasDkkdKv = hasDkkdKvBinding(env);
+      let dkkdBufferCount = 0;
+      let lastDkkdCronAt = null;
+      try {
+        const buf = await readDkkdBuffer(env);
+        dkkdBufferCount = Array.isArray(buf.items) ? buf.items.length : 0;
+        lastDkkdCronAt = buf.lastCronAt || buf.updatedAt || null;
+      } catch {
+        // Không làm lỗi /api/health nếu KV tạm bận
+      }
 
       return jsonResponse(
         {
@@ -104,6 +116,10 @@ export default {
           supportsLocalSession: true,
           supportsDkkdScan: true,
           supportsDkkdPdf: true,
+          supportsDkkdCronBuffer: true,
+          hasDkkdKv,
+          dkkdBufferCount,
+          lastDkkdCronAt,
           timestamp: new Date().toISOString(),
         },
         200,
@@ -131,7 +147,7 @@ export default {
       return handleEnrichCompany(url, corsHeaders);
     }
 
-    // Route 6: Quét Bố cáo Điện tử ĐKKD (7 TAB ASP.NET WebForms — hỗ trợ GET & POST đa trang + Cookie phiên ĐKKD)
+    // Route 6: Quét Bố cáo Điện tử ĐKKD (7 TAB ASP.NET WebForms — hỗ trợ Trang 1, Multi-Slice không đăng nhập & Cookie Trang 2–5)
     if (pathname === '/api/dkkd-scan' && (request.method === 'GET' || request.method === 'POST')) {
       return handleDkkdScan(request, url, env, corsHeaders);
     }
@@ -141,15 +157,40 @@ export default {
       return handleDkkdPdf(request, url, env, corsHeaders);
     }
 
+    // Route 8: Đọc Kho đệm Bố cáo ĐKKD gom ngầm 24/7 (Cloudflare Cron + KV Rolling Buffer)
+    if (pathname === '/api/dkkd-buffer' && request.method === 'GET') {
+      return handleDkkdBuffer(url, env, corsHeaders);
+    }
+
+    // Route 9: Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Server vào Kho đệm 24/7 (để kiểm thử hoặc làm mới tức thì)
+    if (pathname === '/api/dkkd-cron-run' && request.method === 'POST') {
+      return handleDkkdCronRun(request, env, corsHeaders);
+    }
+
     return jsonResponse(
       {
         ok: false,
         error:
-          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan và GET|POST /api/dkkd-pdf',
+          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
       },
       404,
       corsHeaders,
     );
+  },
+
+  // Lịch tự động chạy ngầm 24/7 trên Cloudflare Edge (mỗi 15 phút, cả khi tắt máy tính)
+  async scheduled(controller, env, ctx) {
+    const task = runDkkdCronCollect(env, {
+      source: 'cron',
+      scheduledTime: controller?.scheduledTime
+        ? new Date(controller.scheduledTime).toISOString()
+        : new Date().toISOString(),
+    });
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(task);
+    } else {
+      await task;
+    }
   },
 };
 
@@ -3316,6 +3357,19 @@ async function handleDkkdScan(request, url, env, corsHeaders) {
   const dkkdCookie = sanitizeCookieInput(
     bodyPayload.dkkdCookie || env?.DKKD_SESSION_COOKIE || '',
   );
+  const rawStrategy = String(
+    bodyPayload.scanStrategy ?? url.searchParams.get('scanStrategy') ?? 'default',
+  )
+    .trim()
+    .toLowerCase();
+  const scanStrategy = rawStrategy === 'multi_slice' ? 'multi_slice' : 'default';
+  const rawSliceLimit = parseInt(
+    String(bodyPayload.sliceLimit ?? url.searchParams.get('sliceLimit') ?? '6'),
+    10,
+  );
+  const sliceLimit = Number.isFinite(rawSliceLimit)
+    ? Math.min(Math.max(rawSliceLimit, 2), 8)
+    : 6;
 
   try {
     const session = await openDkkdTabSession(tab, dkkdCookie);
@@ -3339,75 +3393,100 @@ async function handleDkkdScan(request, url, env, corsHeaders) {
     let loginRequiredForPagination = false;
     let lastPageSignature = '';
     let lastPageNum = fromPage;
+    let sliceSummary = null;
 
-    for (let targetPage = fromPage; targetPage <= toPage; targetPage++) {
-      if (targetPage > session.currentPage) {
-        if (targetPage > fromPage) {
-          await sleepMs(350);
-        }
-        const nav = await navigateDkkdSessionToPage(session, targetPage);
-        if (!nav.ok) {
-          if (allItems.length > 0) {
-            break;
-          }
-          return jsonResponse(
-            {
-              ok: false,
-              code: nav.code || 'DKKD_BLOCKED',
-              tab,
-              page: targetPage,
-              error: nav.error,
-            },
-            502,
-            corsHeaders,
-          );
-        }
-
-        if (nav.loginRequiredForPagination) {
-          loginRequiredForPagination = true;
-          break;
-        }
-
-        if (!nav.reached) {
-          break;
-        }
-      }
-
-      const pageItems = parseDkkdAnnouncementRows(session.html, tab);
-      const pageSignature = pageItems
-        .slice(0, 3)
-        .map((x) => `${x.mst}|${x.thoiGian}`)
-        .join('||');
-
-      // Nếu cổng ĐKKD trả lại y hệt dữ liệu trang trước (không chuyển trang thực sự) -> dừng sạch
-      if (targetPage > fromPage && pageSignature && pageSignature === lastPageSignature) {
-        break;
-      }
-
-      let addedOnThisPage = 0;
-      for (const item of pageItems) {
+    // Chế độ Quét sâu không cần đăng nhập: Lấy Trang 1 toàn quốc + phân mảnh Trang 1 theo bộ lọc công khai (nếu cổng hỗ trợ)
+    if (scanStrategy === 'multi_slice' && !dkkdCookie) {
+      const baseItems = parseDkkdAnnouncementRows(session.html, tab);
+      for (const item of baseItems) {
         const key = `${item.mst}|${item.tabId}|${item.thoiGian}`;
         if (seenGlobalKeys.has(key)) continue;
         seenGlobalKeys.add(key);
-        allItems.push({ ...item, pageNumber: targetPage });
-        addedOnThisPage += 1;
+        allItems.push({ ...item, pageNumber: 1 });
+      }
+      if (allItems.length > 0) {
+        pagesScanned.push(1);
       }
 
-      if (addedOnThisPage > 0) {
-        pagesScanned.push(targetPage);
-        lastPageSignature = pageSignature;
-        lastPageNum = targetPage;
-      } else if (targetPage > fromPage) {
-        break;
+      sliceSummary = await scanDkkdTabWithPublicSlices(
+        session,
+        tab,
+        sliceLimit,
+        seenGlobalKeys,
+      );
+      if (sliceSummary.items.length > 0) {
+        allItems.push(...sliceSummary.items);
       }
+    } else {
+      for (let targetPage = fromPage; targetPage <= toPage; targetPage++) {
+        if (targetPage > session.currentPage) {
+          if (targetPage > fromPage) {
+            await sleepMs(350);
+          }
+          const nav = await navigateDkkdSessionToPage(session, targetPage);
+          if (!nav.ok) {
+            if (allItems.length > 0) {
+              break;
+            }
+            return jsonResponse(
+              {
+                ok: false,
+                code: nav.code || 'DKKD_BLOCKED',
+                tab,
+                page: targetPage,
+                error: nav.error,
+              },
+              502,
+              corsHeaders,
+            );
+          }
 
-      if (targetPage < toPage && !detectDkkdHasNextPage(session.html, targetPage)) {
-        break;
+          if (nav.loginRequiredForPagination) {
+            loginRequiredForPagination = true;
+            break;
+          }
+
+          if (!nav.reached) {
+            break;
+          }
+        }
+
+        const pageItems = parseDkkdAnnouncementRows(session.html, tab);
+        const pageSignature = pageItems
+          .slice(0, 3)
+          .map((x) => `${x.mst}|${x.thoiGian}`)
+          .join('||');
+
+        // Nếu cổng ĐKKD trả lại y hệt dữ liệu trang trước (không chuyển trang thực sự) -> dừng sạch
+        if (targetPage > fromPage && pageSignature && pageSignature === lastPageSignature) {
+          break;
+        }
+
+        let addedOnThisPage = 0;
+        for (const item of pageItems) {
+          const key = `${item.mst}|${item.tabId}|${item.thoiGian}`;
+          if (seenGlobalKeys.has(key)) continue;
+          seenGlobalKeys.add(key);
+          allItems.push({ ...item, pageNumber: targetPage });
+          addedOnThisPage += 1;
+        }
+
+        if (addedOnThisPage > 0) {
+          pagesScanned.push(targetPage);
+          lastPageSignature = pageSignature;
+          lastPageNum = targetPage;
+        } else if (targetPage > fromPage) {
+          break;
+        }
+
+        if (targetPage < toPage && !detectDkkdHasNextPage(session.html, targetPage)) {
+          break;
+        }
       }
     }
 
     const loginNotice =
-      'Cổng bocaodientu.dkkd.gov.vn yêu cầu đăng nhập tài khoản VNeID/ĐKKD để chuyển sang Trang 2 trở đi. Để quét trọn vẹn Trang 1–5, hãy dán Cookie phiên ĐKKD đã đăng nhập vào mục "Cookie phiên ĐKKD" (hoặc dùng Bookmarklet Quét Tự Động 1–5 trang ngay trên trình duyệt đang mở ĐKKD).';
+      'Cổng bocaodientu.dkkd.gov.vn yêu cầu đăng nhập tài khoản VNeID/ĐKKD để chuyển sang Trang 2 trở đi. Để quét trọn vẹn mà không cần đăng nhập, hãy dùng chế độ "Trang 1 mới nhất + Kho gom 24/7" (tự động gom liên tục mỗi 15 phút cả khi tắt máy), hoặc dán Cookie phiên ĐKKD nếu bạn có tài khoản.';
 
     if (loginRequiredForPagination && allItems.length === 0) {
       return jsonResponse(
@@ -3457,6 +3536,16 @@ async function handleDkkdScan(request, url, env, corsHeaders) {
         page: lastPageNum,
         pagesScanned,
         requestedPages: toPage - fromPage + 1,
+        scanStrategy,
+        ...(sliceSummary
+          ? {
+              slicesAttempted: sliceSummary.attempted,
+              slicesSucceeded: sliceSummary.succeeded,
+              sliceAddedCount: sliceSummary.items.length,
+              sliceLabels: sliceSummary.labels,
+              sliceNote: sliceSummary.note,
+            }
+          : {}),
         totalFound: allItems.length,
         hasNextPage: !loginRequiredForPagination && detectDkkdHasNextPage(session.html, lastPageNum),
         loginRequiredForPagination,
@@ -3695,4 +3784,683 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
     );
   }
 }
+
+/* ============================================================================
+ * PHÂN MẢNH TRANG 1 THEO BỘ LỌC CÔNG KHAI (KHÔNG CẦN ĐĂNG NHẬP ĐKKD)
+ * ========================================================================== */
+
+const PRIORITY_PROVINCE_KEYWORDS = [
+  'ho chi minh',
+  'ha noi',
+  'binh duong',
+  'dong nai',
+  'da nang',
+  'hai phong',
+  'bac ninh',
+  'can tho',
+  'long an',
+  'ba ria',
+];
+
+function extractAspNetSelectDefaults(html) {
+  const defaults = {};
+  const selectRegex = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
+  let m;
+  while ((m = selectRegex.exec(html)) !== null) {
+    const attrs = m[1];
+    const body = m[2];
+    const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (!nameM) continue;
+    const selectName = decodeHtmlEntities(nameM[1]);
+    let selectedValue = '';
+    let firstValue = null;
+    const optRegex = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+    let om;
+    while ((om = optRegex.exec(body)) !== null) {
+      const oAttrs = om[1];
+      const valM = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(oAttrs);
+      const val = valM ? decodeHtmlEntities(valM[1]) : cleanHtmlText(om[2]);
+      if (firstValue === null) firstValue = val;
+      if (/\bselected\b/i.test(oAttrs)) {
+        selectedValue = val;
+        break;
+      }
+    }
+    defaults[selectName] = selectedValue || firstValue || '';
+  }
+  return defaults;
+}
+
+function extractPublicLocationFilterControl(html) {
+  const selectRegex = /<select\b([^>]*)>([\s\S]*?)<\/select>/gi;
+  let m;
+  let best = null;
+
+  while ((m = selectRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const body = m[2];
+    const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (!nameM) continue;
+    const selectName = nameM[1];
+    const idM = /\bid\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const selectId = idM ? idM[1] : '';
+
+    const options = [];
+    const optRegex = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
+    let om;
+    while ((om = optRegex.exec(body)) !== null) {
+      const oAttrs = decodeHtmlEntities(om[1]);
+      const valM = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(oAttrs);
+      const value = valM ? valM[1].trim() : '';
+      const label = cleanHtmlText(om[2]);
+      if (!value || value === '0' || value === '-1' || !label) continue;
+      const normLabel = removeVietnameseTones(label).toLowerCase();
+      if (
+        normLabel.includes('tat ca') ||
+        normLabel.includes('chon tinh') ||
+        normLabel.includes('chon thanh pho') ||
+        normLabel.includes('all')
+      ) {
+        continue;
+      }
+      options.push({ value, label, normLabel });
+    }
+
+    if (options.length < 10) continue;
+
+    // Kiểm tra xem dropdown có phải danh sách Tỉnh/Thành Việt Nam hay không
+    const looksLikeProvinceName = /city|province|tinh|location|diaphuong|area|place/i.test(
+      `${selectName} ${selectId}`,
+    );
+    const vnCityHits = options.filter(
+      (o) =>
+        o.normLabel.includes('ha noi') ||
+        o.normLabel.includes('ho chi minh') ||
+        o.normLabel.includes('da nang') ||
+        o.normLabel.includes('hai phong') ||
+        o.normLabel.includes('can tho'),
+    ).length;
+
+    if (!looksLikeProvinceName && vnCityHits < 3) continue;
+
+    const pbM =
+      /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+
+    const score = vnCityHits * 10 + (looksLikeProvinceName ? 25 : 0) + (pbM ? 5 : 0);
+    if (!best || score > best.score) {
+      best = {
+        score,
+        selectName,
+        postbackTarget: pbM ? pbM[1] : '',
+        postbackArg: pbM ? pbM[2] || '' : '',
+        options,
+      };
+    }
+  }
+
+  if (!best) return null;
+
+  // Tìm thêm nút Tìm kiếm / Lọc trên cùng form nếu dropdown không có auto-postback
+  let submitName = '';
+  let submitValue = '';
+  let submitPostbackTarget = '';
+  let submitPostbackArg = '';
+
+  const btnRegex = /<input\b([^>]*)>/gi;
+  while ((m = btnRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const typeM = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+    const type = (typeM ? typeM[1] : '').toLowerCase();
+    if (type !== 'submit' && type !== 'button') continue;
+    const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const valM = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(attrs);
+    const rawLabel = valM ? valM[1] : '';
+    const norm = removeVietnameseTones(`${rawLabel} ${nameM ? nameM[1] : ''}`).toLowerCase();
+    if (norm.includes('tim') || norm.includes('search') || norm.includes('loc') || norm.includes('filter')) {
+      submitName = nameM ? nameM[1] : '';
+      submitValue = rawLabel;
+      break;
+    }
+  }
+
+  if (!submitName) {
+    const anchorRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    while ((m = anchorRegex.exec(html)) !== null) {
+      const attrs = decodeHtmlEntities(m[1]);
+      const text = removeVietnameseTones(cleanHtmlText(m[2])).toLowerCase();
+      if (!text.includes('tim') && !text.includes('search') && !text.includes('loc')) continue;
+      const pbM =
+        /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+      if (pbM) {
+        submitPostbackTarget = pbM[1];
+        submitPostbackArg = pbM[2] || '';
+        break;
+      }
+    }
+  }
+
+  return {
+    ...best,
+    submitName,
+    submitValue,
+    submitPostbackTarget,
+    submitPostbackArg,
+  };
+}
+
+function pickPriorityLocationOptions(options, sliceLimit) {
+  const picked = [];
+  const used = new Set();
+
+  for (const kw of PRIORITY_PROVINCE_KEYWORDS) {
+    if (picked.length >= sliceLimit) break;
+    const found = options.find((o) => !used.has(o.value) && o.normLabel.includes(kw));
+    if (found) {
+      used.add(found.value);
+      picked.push(found);
+    }
+  }
+
+  for (const opt of options) {
+    if (picked.length >= sliceLimit) break;
+    if (!used.has(opt.value)) {
+      used.add(opt.value);
+      picked.push(opt);
+    }
+  }
+
+  return picked;
+}
+
+async function scanDkkdTabWithPublicSlices(session, tabId, sliceLimit, seenGlobalKeys) {
+  const filterCtrl = extractPublicLocationFilterControl(session.html);
+  if (!filterCtrl || filterCtrl.options.length === 0) {
+    return {
+      attempted: 0,
+      succeeded: 0,
+      labels: [],
+      items: [],
+      note:
+        'Trang công khai hiện tại không mở bộ lọc khu vực không đăng nhập — đã lấy trọn Trang 1 toàn quốc (kết hợp Kho gom ngầm 24/7 để tích lũy đủ dữ liệu cả ngày).',
+    };
+  }
+
+  const targets = pickPriorityLocationOptions(filterCtrl.options, sliceLimit);
+  const collected = [];
+  const succeededLabels = [];
+  let attempted = 0;
+  let loginBlocked = false;
+  let consecutiveEmpty = 0;
+
+  // Giữ bản chụp state gốc của TAB để mỗi lát lọc xuất phát sạch sẽ
+  let workingHtml = session.html;
+  let workingUrl = session.currentUrl;
+  let workingCookie = session.cookieHeader;
+
+  for (const opt of targets) {
+    attempted += 1;
+    if (attempted > 1) {
+      await sleepMs(260);
+    }
+
+    const fields = {
+      ...extractAspNetFormFields(workingHtml),
+      ...extractAspNetSelectDefaults(workingHtml),
+    };
+    fields[filterCtrl.selectName] = opt.value;
+
+    const body = new URLSearchParams();
+    for (const [k, v] of Object.entries(fields)) {
+      body.set(k, v);
+    }
+
+    if (filterCtrl.postbackTarget) {
+      body.set('__EVENTTARGET', filterCtrl.postbackTarget);
+      body.set('__EVENTARGUMENT', filterCtrl.postbackArg || '');
+    } else if (filterCtrl.submitPostbackTarget) {
+      body.set('__EVENTTARGET', filterCtrl.submitPostbackTarget);
+      body.set('__EVENTARGUMENT', filterCtrl.submitPostbackArg || '');
+    } else if (filterCtrl.submitName) {
+      body.set('__EVENTTARGET', '');
+      body.set('__EVENTARGUMENT', '');
+      body.set(filterCtrl.submitName, filterCtrl.submitValue || '');
+    } else {
+      body.set('__EVENTTARGET', filterCtrl.selectName);
+      body.set('__EVENTARGUMENT', '');
+    }
+
+    try {
+      const step = await fetchDkkdWithCookies(
+        workingUrl,
+        { method: 'POST', body: body.toString(), sameOrigin: true },
+        workingCookie,
+        10000,
+      );
+      workingCookie = step.cookieHeader;
+      const sliceHtml = await step.res.text();
+
+      if (isDkkdBlockedHtml(step.res.status, sliceHtml)) {
+        break;
+      }
+      if (isDkkdLoginPromptHtml(sliceHtml)) {
+        loginBlocked = true;
+        break;
+      }
+
+      workingHtml = sliceHtml;
+      workingUrl = extractFormActionUrl(sliceHtml, step.finalUrl || workingUrl);
+
+      const rows = parseDkkdAnnouncementRows(sliceHtml, tabId);
+      let addedHere = 0;
+      for (const item of rows) {
+        const key = `${item.mst}|${item.tabId}|${item.thoiGian}`;
+        if (seenGlobalKeys.has(key)) continue;
+        seenGlobalKeys.add(key);
+        collected.push({ ...item, pageNumber: 1 });
+        addedHere += 1;
+      }
+
+      if (addedHere > 0) {
+        succeededLabels.push(opt.label);
+        consecutiveEmpty = 0;
+      } else {
+        consecutiveEmpty += 1;
+        if (consecutiveEmpty >= 2) break;
+      }
+    } catch {
+      break;
+    }
+  }
+
+  let note = '';
+  if (succeededLabels.length > 0) {
+    note = `Đã mở rộng thêm ${collected.length} bố cáo mới từ ${succeededLabels.length} nhóm khu vực công khai (${succeededLabels.join(', ')}).`;
+  } else if (loginBlocked) {
+    note =
+      'Cổng ĐKKD yêu cầu đăng nhập cho bộ lọc tìm kiếm — đã giữ nguyên trọn Trang 1 toàn quốc và tự kết hợp Kho gom ngầm 24/7.';
+  } else {
+    note =
+      'Đã lấy trọn Trang 1 toàn quốc (bộ lọc khu vực không trả thêm bản ghi mới ngoài Trang 1).';
+  }
+
+  return {
+    attempted,
+    succeeded: succeededLabels.length,
+    labels: succeededLabels,
+    items: collected,
+    note,
+  };
+}
+
+/* ============================================================================
+ * KHO GOM NGẦM 24/7 TOÀN QUỐC (CLOUDFLARE CRON MỖI 15 PHÚT + WORKERS KV)
+ * ========================================================================== */
+
+const DKKD_BUFFER_KV_KEY = 'dkkd_rolling_buffer_v1';
+const DKKD_BUFFER_MAX_ITEMS = 3000;
+const DKKD_BUFFER_RETENTION_DAYS = 7;
+
+function hasDkkdKvBinding(env) {
+  return Boolean(
+    env?.DKKD_KV &&
+      typeof env.DKKD_KV.get === 'function' &&
+      typeof env.DKKD_KV.put === 'function',
+  );
+}
+
+function createEmptyDkkdBuffer() {
+  return {
+    version: 1,
+    updatedAt: null,
+    lastCronAt: null,
+    lastCronStatus: 'idle',
+    lastCronAdded: 0,
+    lastCronScannedTabs: 0,
+    lastCronTotalFetched: 0,
+    totalCronRuns: 0,
+    items: [],
+  };
+}
+
+async function readDkkdBuffer(env) {
+  if (hasDkkdKvBinding(env)) {
+    try {
+      const stored = await env.DKKD_KV.get(DKKD_BUFFER_KV_KEY, 'json');
+      if (stored && typeof stored === 'object' && Array.isArray(stored.items)) {
+        globalThis.__dkkdRollingBufferMem = stored;
+        return stored;
+      }
+    } catch {
+      // fallback về bộ nhớ tạm isolate nếu KV lỗi thoáng qua
+    }
+  }
+
+  if (
+    globalThis.__dkkdRollingBufferMem &&
+    Array.isArray(globalThis.__dkkdRollingBufferMem.items)
+  ) {
+    return globalThis.__dkkdRollingBufferMem;
+  }
+
+  return createEmptyDkkdBuffer();
+}
+
+async function mergeAndSaveDkkdBuffer(env, newItems, meta = {}) {
+  const nowIso = new Date().toISOString();
+  const cutoffMs = Date.now() - DKKD_BUFFER_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const current = await readDkkdBuffer(env);
+
+  const byKey = new Map();
+  for (const existing of Array.isArray(current.items) ? current.items : []) {
+    if (!existing || !existing.mst || !existing.tabId) continue;
+    const key = existing.key || `${existing.mst}|${existing.tabId}|${existing.thoiGian || ''}`;
+    const capMs = existing.capturedAt ? Date.parse(existing.capturedAt) : Date.now();
+    if (Number.isFinite(capMs) && capMs < cutoffMs) continue;
+    byKey.set(key, { ...existing, key });
+  }
+
+  let addedCount = 0;
+  for (const item of Array.isArray(newItems) ? newItems : []) {
+    if (!item || !item.mst || !item.tabId) continue;
+    const key = `${item.mst}|${item.tabId}|${item.thoiGian || ''}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      addedCount += 1;
+      byKey.set(key, {
+        key,
+        capturedAt: nowIso,
+        thoiGian: item.thoiGian || '',
+        tenDoanhNghiep: item.tenDoanhNghiep || `Doanh nghiệp ${item.mst}`,
+        mst: item.mst,
+        diaDiem: item.diaDiem || '',
+        loaiThongBao: item.loaiThongBao || '',
+        tabId: item.tabId,
+        detailUrl: item.detailUrl || '',
+        pageNumber: item.pageNumber || 1,
+        ...(item.pdfPostbackTarget ? { pdfPostbackTarget: item.pdfPostbackTarget } : {}),
+        ...(item.pdfPostbackArg ? { pdfPostbackArg: item.pdfPostbackArg } : {}),
+        ...(item.pdfInputName ? { pdfInputName: item.pdfInputName } : {}),
+      });
+    } else if (!prev.detailUrl && item.detailUrl) {
+      byKey.set(key, { ...prev, detailUrl: item.detailUrl });
+    }
+  }
+
+  const mergedList = Array.from(byKey.values())
+    .sort((a, b) => {
+      const ta = Date.parse(a.capturedAt || '') || 0;
+      const tb = Date.parse(b.capturedAt || '') || 0;
+      return tb - ta;
+    })
+    .slice(0, DKKD_BUFFER_MAX_ITEMS);
+
+  const nextBuffer = {
+    version: 1,
+    updatedAt: nowIso,
+    lastCronAt: meta.cronAt || nowIso,
+    lastCronStatus: meta.status || 'ok',
+    lastCronAdded: addedCount,
+    lastCronScannedTabs:
+      typeof meta.scannedTabs === 'number' ? meta.scannedTabs : current.lastCronScannedTabs || 0,
+    lastCronTotalFetched:
+      typeof meta.totalFetched === 'number' ? meta.totalFetched : newItems.length,
+    totalCronRuns: (current.totalCronRuns || 0) + (meta.incrementRun ? 1 : 0),
+    items: mergedList,
+  };
+
+  globalThis.__dkkdRollingBufferMem = nextBuffer;
+
+  let persistedToKv = false;
+  if (hasDkkdKvBinding(env)) {
+    try {
+      await env.DKKD_KV.put(DKKD_BUFFER_KV_KEY, JSON.stringify(nextBuffer));
+      persistedToKv = true;
+    } catch {
+      persistedToKv = false;
+    }
+  }
+
+  return {
+    addedCount,
+    totalStored: mergedList.length,
+    updatedAt: nowIso,
+    persistedToKv,
+    buffer: nextBuffer,
+  };
+}
+
+async function switchDkkdSessionTab(session, tabId) {
+  if (!session || !session.html) {
+    return openDkkdTabSession(tabId, '');
+  }
+
+  const tabControl = findDkkdTabControl(session.html, tabId);
+  if (!tabControl) {
+    return openDkkdTabSession(tabId, session.cookieHeader || '');
+  }
+  if (tabControl.isActive) {
+    return { ...session, ok: true, currentPage: 1 };
+  }
+
+  try {
+    if (tabControl.kind === 'link' && tabControl.url) {
+      const tabStep = await fetchDkkdWithCookies(
+        tabControl.url,
+        { method: 'GET', sameOrigin: true },
+        session.cookieHeader,
+        11000,
+      );
+      const nextHtml = await tabStep.res.text();
+      if (!isDkkdBlockedHtml(tabStep.res.status, nextHtml) && !isDkkdLoginPromptHtml(nextHtml)) {
+        return {
+          ok: true,
+          html: nextHtml,
+          cookieHeader: tabStep.cookieHeader,
+          currentUrl: extractFormActionUrl(nextHtml, tabStep.finalUrl || tabControl.url),
+          currentPage: 1,
+        };
+      }
+    } else if (tabControl.kind === 'postback' || tabControl.kind === 'submit') {
+      const fields = extractAspNetFormFields(session.html);
+      const body = new URLSearchParams();
+      for (const [k, v] of Object.entries(fields)) {
+        body.set(k, v);
+      }
+      if (tabControl.kind === 'postback') {
+        body.set('__EVENTTARGET', tabControl.eventTarget);
+        body.set('__EVENTARGUMENT', tabControl.eventArgument || '');
+      } else {
+        body.set('__EVENTTARGET', '');
+        body.set('__EVENTARGUMENT', '');
+        body.set(tabControl.inputName, tabControl.inputValue || '');
+      }
+
+      const postStep = await fetchDkkdWithCookies(
+        session.currentUrl,
+        { method: 'POST', body: body.toString(), sameOrigin: true },
+        session.cookieHeader,
+        11000,
+      );
+      const nextHtml = await postStep.res.text();
+      if (!isDkkdBlockedHtml(postStep.res.status, nextHtml) && !isDkkdLoginPromptHtml(nextHtml)) {
+        return {
+          ok: true,
+          html: nextHtml,
+          cookieHeader: postStep.cookieHeader,
+          currentUrl: extractFormActionUrl(nextHtml, postStep.finalUrl || session.currentUrl),
+          currentPage: 1,
+        };
+      }
+    }
+  } catch {
+    // fallback xuống mở phiên mới ở dưới
+  }
+
+  return openDkkdTabSession(tabId, '');
+}
+
+async function runDkkdCronCollect(env, opts = {}) {
+  const allTabIds = Object.keys(DKKD_TAB_CONFIG);
+  const requestedTabs =
+    Array.isArray(opts.tabs) && opts.tabs.length > 0
+      ? opts.tabs
+          .map((t) => String(t).trim().toUpperCase())
+          .filter((t) => Boolean(DKKD_TAB_CONFIG[t]))
+      : allTabIds;
+
+  const tabsToScan = requestedTabs.length > 0 ? requestedTabs : allTabIds;
+  const collected = [];
+  const errors = [];
+  let scannedTabsOk = 0;
+  let sharedSession = null;
+
+  for (let i = 0; i < tabsToScan.length; i++) {
+    const tabId = tabsToScan[i];
+    if (i > 0) {
+      await sleepMs(260);
+    }
+
+    try {
+      const nextSession =
+        sharedSession && sharedSession.ok
+          ? await switchDkkdSessionTab(sharedSession, tabId)
+          : await openDkkdTabSession(tabId, '');
+
+      if (!nextSession.ok) {
+        errors.push({ tab: tabId, error: nextSession.error || 'Không mở được TAB.' });
+        sharedSession = null;
+        continue;
+      }
+
+      sharedSession = nextSession;
+      const rows = parseDkkdAnnouncementRows(nextSession.html, tabId);
+      if (rows.length > 0) {
+        scannedTabsOk += 1;
+        for (const r of rows) {
+          collected.push({ ...r, pageNumber: 1 });
+        }
+      }
+    } catch (err) {
+      errors.push({
+        tab: tabId,
+        error: err instanceof Error ? err.message : 'Lỗi kết nối cổng ĐKKD.',
+      });
+      sharedSession = null;
+    }
+  }
+
+  const status =
+    scannedTabsOk === tabsToScan.length
+      ? 'ok'
+      : scannedTabsOk > 0
+        ? 'partial'
+        : 'error';
+
+  const saved = await mergeAndSaveDkkdBuffer(env, collected, {
+    cronAt: opts.scheduledTime || new Date().toISOString(),
+    status,
+    scannedTabs: scannedTabsOk,
+    totalFetched: collected.length,
+    incrementRun: true,
+  });
+
+  return {
+    ok: scannedTabsOk > 0,
+    hasKv: hasDkkdKvBinding(env),
+    persistedToKv: saved.persistedToKv,
+    status,
+    scannedTabs: scannedTabsOk,
+    requestedTabs: tabsToScan.length,
+    totalFetched: collected.length,
+    addedCount: saved.addedCount,
+    totalStored: saved.totalStored,
+    updatedAt: saved.updatedAt,
+    errors,
+  };
+}
+
+async function handleDkkdBuffer(url, env, corsHeaders) {
+  const hasKv = hasDkkdKvBinding(env);
+  const summaryOnly =
+    url.searchParams.get('summaryOnly') === '1' ||
+    url.searchParams.get('summaryOnly') === 'true';
+  const sinceRaw = (url.searchParams.get('since') || '').trim();
+  const sinceMs = sinceRaw ? Date.parse(sinceRaw) : NaN;
+  const tabsRaw = (url.searchParams.get('tabs') || '').trim();
+  const allowedTabs = tabsRaw
+    ? new Set(
+        tabsRaw
+          .split(',')
+          .map((t) => t.trim().toUpperCase())
+          .filter((t) => Boolean(DKKD_TAB_CONFIG[t])),
+      )
+    : null;
+  const rawLimit = parseInt(url.searchParams.get('limit') || '600', 10);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(rawLimit, 1), DKKD_BUFFER_MAX_ITEMS)
+    : 600;
+
+  const buffer = await readDkkdBuffer(env);
+  const allItems = Array.isArray(buffer.items) ? buffer.items : [];
+
+  const tabCounts = {};
+  let newSinceCount = 0;
+  const filtered = [];
+
+  for (const item of allItems) {
+    if (!item || !item.tabId) continue;
+    tabCounts[item.tabId] = (tabCounts[item.tabId] || 0) + 1;
+    if (allowedTabs && !allowedTabs.has(item.tabId)) continue;
+
+    const capMs = item.capturedAt ? Date.parse(item.capturedAt) : NaN;
+    const isAfterSince =
+      !Number.isFinite(sinceMs) || (Number.isFinite(capMs) && capMs > sinceMs);
+    if (isAfterSince) {
+      newSinceCount += 1;
+      if (!summaryOnly && filtered.length < limit) {
+        filtered.push(item);
+      }
+    }
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      hasKv,
+      retentionDays: DKKD_BUFFER_RETENTION_DAYS,
+      maxItems: DKKD_BUFFER_MAX_ITEMS,
+      updatedAt: buffer.updatedAt || null,
+      lastCronAt: buffer.lastCronAt || buffer.updatedAt || null,
+      lastCronStatus: buffer.lastCronStatus || 'idle',
+      lastCronAdded: buffer.lastCronAdded || 0,
+      lastCronScannedTabs: buffer.lastCronScannedTabs || 0,
+      lastCronTotalFetched: buffer.lastCronTotalFetched || 0,
+      totalCronRuns: buffer.totalCronRuns || 0,
+      totalStored: allItems.length,
+      newSinceCount,
+      tabCounts,
+      items: summaryOnly ? [] : filtered,
+      timestamp: new Date().toISOString(),
+    },
+    200,
+    corsHeaders,
+  );
+}
+
+async function handleDkkdCronRun(request, env, corsHeaders) {
+  let body = {};
+  try {
+    body = (await request.json()) || {};
+  } catch {
+    body = {};
+  }
+
+  const result = await runDkkdCronCollect(env, {
+    source: 'manual',
+    tabs: Array.isArray(body.tabs) ? body.tabs : undefined,
+  });
+
+  return jsonResponse(result, result.ok ? 200 : 502, corsHeaders);
+}
+
 

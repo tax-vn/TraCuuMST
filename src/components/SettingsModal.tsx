@@ -212,6 +212,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'Chưa cấu hình (tùy chọn)'}
                       </strong>
                     </div>
+                    <div>
+                      Kho gom Bố cáo ĐKKD 24/7 (Cron 15 phút + KV):{' '}
+                      <strong>
+                        {healthResult.supportsDkkdCronBuffer
+                          ? healthResult.hasDkkdKv
+                            ? `Sẵn sàng (${healthResult.dkkdBufferCount ?? 0} bố cáo trong kho 7 ngày${
+                                healthResult.lastDkkdCronAt
+                                  ? ` · Cron gần nhất ${new Date(healthResult.lastDkkdCronAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`
+                                  : ''
+                              })`
+                            : 'Đã bật Cron 15 phút · Chưa gắn KV binding DKKD_KV'
+                          : 'Chưa cập nhật bản Worker mới'}
+                      </strong>
+                    </div>
                   </div>
                 ) : (
                   <p className="pl-5.5">{healthResult.error}</p>
@@ -366,6 +380,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </li>
                 <li>
                   Vào <strong>Settings → Variables and Secrets</strong>, thêm <span className="font-mono text-slate-800">ALLOWED_ORIGIN</span> (tên miền ứng dụng hoặc <span className="font-mono">*</span>). Tùy chọn thêm <span className="font-mono text-slate-800">GROQ_API_KEY</span> (Tầng 2) và <span className="font-mono text-slate-800">GEMINI_API_KEY</span> (Tầng 3) để dự phòng tự động.
+                </li>
+                <li>
+                  (Khuyên dùng — 0 VNĐ) Vào <strong>Storage &amp; Databases → KV</strong> tạo 1 namespace (VD: <span className="font-mono text-slate-800">dkkd_buffer</span>), rồi gắn vào Worker tại <strong>Settings → Bindings → Add → KV Namespace</strong> với tên biến <span className="font-mono text-slate-800">DKKD_KV</span> để lưu Bố cáo ĐKKD tự động gom ngầm mỗi 15 phút 24/7 kể cả khi tắt máy.
                 </li>
                 <li>
                   Dán đường dẫn <span className="font-mono text-slate-800">https://...workers.dev</span> vào ô phía trên, bấm <strong>Kiểm tra kết nối Worker</strong> rồi Lưu cài đặt.

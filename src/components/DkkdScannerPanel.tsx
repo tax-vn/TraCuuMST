@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   Clock,
+  CloudDownload,
   Copy,
   Database,
   Download,
@@ -22,6 +23,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Server,
   ShieldAlert,
   Square,
   Trash2,
@@ -37,6 +39,8 @@ import {
   type DkkdAnnouncementRaw,
   type DkkdAnnouncementRecord,
   type DkkdEnrichProvider,
+  type DkkdScanMode,
+  type DkkdScanStrategy,
   type DkkdTabId,
   type EffectivePermissions,
 } from '../types';
@@ -86,6 +90,26 @@ function formatCountdown(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatShortDateTime(iso: string | null): string {
+  if (!iso) return 'Chưa có';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Chưa có';
+  return d.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+  });
+}
+
+function formatScanModeLabel(mode: DkkdScanMode): string {
+  if (mode === 'CRON_BUFFER') return 'Kho gom 24/7';
+  if (mode === 'WORKER') return 'Quét trực tiếp';
+  if (mode === 'PASTE') return 'Dán / Bookmarklet';
+  if (mode === 'PDF_UPLOAD') return 'Tải file PDF';
+  return mode;
+}
+
 export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
   scanner,
   permissions,
@@ -113,6 +137,11 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
     isBusy,
     singlePdfBusyId,
     countdownSec,
+    bufferStatus,
+    runningServerCron,
+    refreshBufferStatus,
+    syncFrom247Buffer,
+    runServerCronNow,
     startWorkerScan,
     runSyncPipeline,
     stopAll,
@@ -125,6 +154,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
   const [confirmClearLog, setConfirmClearLog] = useState<boolean>(false);
   const [cookieBoxOpen, setCookieBoxOpen] = useState<boolean>(false);
+  const [kvGuideOpen, setKvGuideOpen] = useState<boolean>(false);
 
   // Chế độ Dự phòng (Copy/Paste + Bookmarklet + Kéo-thả hàng loạt file PDF)
   const [fallbackOpen, setFallbackOpen] = useState<boolean>(false);
@@ -505,6 +535,130 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           </div>
         </div>
 
+        {/* Thanh Kho gom ngầm 24/7 trên Cloudflare Edge (không cần đăng nhập ĐKKD, chạy cả khi tắt máy) */}
+        <div className="p-3.5 rounded-md border border-slate-200 bg-slate-50/70 space-y-2.5 text-xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-900 font-semibold">
+                <Server className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                <span>Kho gom ngầm 24/7 (Cloudflare Cron mỗi 15 phút · 0 cần đăng nhập ĐKKD)</span>
+                {bufferStatus.reachable && (
+                  <span
+                    className={`text-[11px] font-medium ${
+                      bufferStatus.hasKv ? 'text-emerald-700' : 'text-amber-700'
+                    }`}
+                  >
+                    · {bufferStatus.hasKv ? 'Đã kết nối KV 7 ngày' : 'Chưa gắn KV lưu 7 ngày'}
+                  </span>
+                )}
+              </div>
+
+              {bufferStatus.reachable ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-600 font-mono tabular-nums">
+                  <span>
+                    Chờ đồng bộ:{' '}
+                    <strong className="text-blue-700">{bufferStatus.newSinceCount}</strong>
+                  </span>
+                  <span>·</span>
+                  <span>
+                    Tổng kho {bufferStatus.retentionDays} ngày:{' '}
+                    <strong className="text-slate-900">{bufferStatus.totalStored}</strong> bố cáo
+                  </span>
+                  <span>·</span>
+                  <span>
+                    Cron gần nhất:{' '}
+                    <strong className="text-slate-800">
+                      {formatShortDateTime(bufferStatus.lastCronAt)}
+                    </strong>
+                    {bufferStatus.lastCronScannedTabs > 0
+                      ? ` (${bufferStatus.lastCronScannedTabs} TAB, +${bufferStatus.lastCronAdded} mới)`
+                      : ''}
+                  </span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  {bufferStatus.loading
+                    ? 'Đang kiểm tra trạng thái Kho gom 24/7 trên Cloudflare Worker...'
+                    : bufferStatus.error ||
+                      'Tự động gom Trang 1 của cả 7 TAB toàn quốc mỗi 15 phút kể cả khi tắt máy, giúp gom đủ dữ liệu cả ngày mà không chạm tường đăng nhập Trang 2.'}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isBusy || !bufferStatus.reachable || bufferStatus.totalStored === 0}
+                onClick={() =>
+                  void syncFrom247Buffer({
+                    forceAll: bufferStatus.newSinceCount === 0 && bufferStatus.totalStored > 0,
+                  })
+                }
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                {bufferStatus.newSinceCount > 0
+                  ? `Đồng bộ kho 24/7 (${bufferStatus.newSinceCount})`
+                  : `Đồng bộ lại kho 24/7 (${bufferStatus.totalStored})`}
+              </button>
+
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void runServerCronNow()}
+                title="Yêu cầu Cloudflare Worker gom ngay 7 TAB vào Kho 24/7"
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                {runningServerCron ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700" />
+                ) : (
+                  <Zap className="w-3.5 h-3.5 text-blue-700" />
+                )}
+                Chạy gom ngay trên Server
+              </button>
+
+              <button
+                type="button"
+                disabled={bufferStatus.loading || isBusy}
+                onClick={() => void refreshBufferStatus()}
+                title="Kiểm tra lại số liệu Kho gom 24/7"
+                className="p-1.5 text-slate-600 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${bufferStatus.loading ? 'animate-spin text-blue-700' : ''}`}
+                />
+              </button>
+            </div>
+          </div>
+
+          {bufferStatus.reachable && !bufferStatus.hasKv && (
+            <div className="pt-2 border-t border-slate-200/80 text-[11px] text-amber-900">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Worker chưa gắn bộ nhớ <strong>Cloudflare KV (DKKD_KV)</strong> nên dữ liệu gom ngầm chỉ tạm nằm trên RAM. Gắn KV miễn phí (0 VNĐ) để lưu bền 7 ngày kể cả khi tắt máy.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setKvGuideOpen((v) => !v)}
+                  className="font-semibold text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  {kvGuideOpen ? 'Ẩn hướng dẫn' : 'Xem hướng dẫn 2 bước'}
+                </button>
+              </div>
+              {kvGuideOpen && (
+                <ol className="mt-1.5 pl-4 list-decimal space-y-1 text-slate-700">
+                  <li>
+                    Vào <strong>Cloudflare Dashboard → Storage &amp; Databases → KV</strong> → tạo 1 namespace mới (VD: <span className="font-mono text-slate-900">dkkd_buffer</span>) và sao chép mã <strong>Namespace ID</strong>.
+                  </li>
+                  <li>
+                    Vào Worker <strong>tracuumst → Settings → Bindings → Add → KV Namespace</strong> đặt tên biến là <span className="font-mono text-slate-900">DKKD_KV</span> (hoặc điền ID vào mục <span className="font-mono text-slate-900">[[kv_namespaces]]</span> trong <span className="font-mono text-slate-900">wrangler.toml</span> để giữ vĩnh viễn sau mỗi lần auto-deploy).
+                  </li>
+                </ol>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Chế độ Tự động quét khi App khởi động */}
         <div className="p-3 rounded-md border border-blue-200 bg-blue-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
           <label className="flex items-start gap-2.5 cursor-pointer select-none text-slate-800">
@@ -517,7 +671,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 onNotify(
                   'info',
                   checked
-                    ? 'Đã bật chế độ Tự động quét ĐKKD ngay khi khởi động Web App.'
+                    ? 'Đã bật chế độ Tự động kéo Kho 24/7 & quét ĐKKD ngay khi khởi động Web App.'
                     : 'Đã tắt chế độ Tự động quét ĐKKD khi khởi động Web App.',
                 );
               }}
@@ -526,10 +680,10 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
             <span className="leading-snug">
               <strong className="text-blue-950 inline-flex items-center gap-1">
                 <Zap className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-                Chế độ Auto: Tự động quét hệ thống ĐKKD ngay khi khởi động Web App
+                Chế độ Auto: Tự kéo Kho gom 24/7 &amp; quét Trang 1 ngay khi mở Web App
               </strong>
               <span className="block text-[11px] text-slate-600 mt-0.5">
-                Mỗi khi bạn mở ứng dụng với tài khoản quản trị chính, hệ thống tự động quét ngầm các TAB đã chọn bên dưới và cập nhật tức thì vào Kho DB MST.
+                Mỗi khi bạn mở ứng dụng với tài khoản quản trị chính, toàn bộ bố cáo Worker gom được lúc tắt máy sẽ tự động được tra cứu thuế, đọc PDF và đồng bộ vào Kho DB MST + danh bạ chung.
               </span>
             </span>
           </label>
@@ -543,6 +697,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           {DKKD_TAB_LIST.map((tab) => {
             const checked = config.selectedTabs.includes(tab.id);
             const isRisk = tab.group === 'RISK';
+            const bufferedCount = bufferStatus.tabCounts[tab.id] || 0;
             return (
               <label
                 key={tab.id}
@@ -561,8 +716,18 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                   onChange={() => toggleTab(tab.id)}
                   className="mt-0.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
                 />
-                <span className="min-w-0 leading-snug">
-                  <span className="font-semibold block">{tab.label}</span>
+                <span className="min-w-0 leading-snug flex-1">
+                  <span className="font-semibold flex items-center justify-between gap-1.5">
+                    <span className="truncate">{tab.label}</span>
+                    {bufferedCount > 0 && (
+                      <span
+                        title={`Đang có ${bufferedCount} bố cáo trong Kho gom 24/7`}
+                        className="text-[10px] font-mono tabular-nums text-slate-500 shrink-0"
+                      >
+                        {bufferedCount}
+                      </span>
+                    )}
+                  </span>
                   <span className="text-[11px] text-slate-500 block mt-0.5">
                     {isRisk
                       ? 'Ưu tiên cao · Tự gắn cờ cảnh báo rủi ro'
@@ -580,20 +745,51 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 border-t border-slate-100">
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide mb-1">
-              Số trang quét mỗi TAB
+              Chế độ &amp; Phạm vi quét ĐKKD
             </label>
-            <select
-              value={config.pagesPerTab}
-              disabled={isBusy}
-              onChange={(e) => updateConfig({ pagesPerTab: Number(e.target.value) })}
-              className="w-full h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
-            >
-              {[1, 2, 3, 4, 5].map((p) => (
-                <option key={p} value={p}>
-                  {p === 1 ? 'Trang 1 (Mới nhất — Khuyến nghị)' : `Quét từ Trang 1 đến Trang ${p}`}
+            <div className="flex items-center gap-2">
+              <select
+                value={config.scanStrategy || 'page1_plus_247'}
+                disabled={isBusy}
+                onChange={(e) => {
+                  const nextStrategy = e.target.value as DkkdScanStrategy;
+                  updateConfig({
+                    scanStrategy: nextStrategy,
+                    pagesPerTab:
+                      nextStrategy === 'cookie_pages_2_5'
+                        ? Math.max(config.pagesPerTab, 3)
+                        : 1,
+                  });
+                }}
+                className="flex-1 min-w-0 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
+              >
+                <option value="page1_plus_247">
+                  Trang 1 mới nhất + Kho gom 24/7 (Khuyến nghị · 0 đăng nhập)
                 </option>
-              ))}
-            </select>
+                <option value="public_multi_slice">
+                  Quét sâu 0 đăng nhập (Phân mảnh Trang 1 + Kho 24/7)
+                </option>
+                <option value="cookie_pages_2_5">
+                  Quét Trang 2–5 bằng Cookie phiên ĐKKD (Tùy chọn)
+                </option>
+              </select>
+
+              {config.scanStrategy === 'cookie_pages_2_5' && (
+                <select
+                  value={Math.max(config.pagesPerTab, 2)}
+                  disabled={isBusy}
+                  onChange={(e) => updateConfig({ pagesPerTab: Number(e.target.value) })}
+                  className="w-24 h-9 px-2 text-xs bg-white border border-slate-300 rounded-md font-mono focus:outline-none focus:border-blue-600 shrink-0"
+                  title="Số trang quét mỗi TAB khi dùng Cookie phiên"
+                >
+                  {[2, 3, 4, 5].map((p) => (
+                    <option key={p} value={p}>
+                      1–{p} trang
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
 
           <div>
@@ -617,7 +813,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 uppercase tracking-wide mb-1">
-              Lịch quét tự động định kỳ
+              Lịch quét tự động khi đang mở máy
             </label>
             <div className="flex items-center gap-2">
               <select
@@ -629,7 +825,8 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                 }
                 className="flex-1 h-9 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-600"
               >
-                <option value={0}>Tắt lặp định kỳ</option>
+                <option value={0}>Tắt lặp trên trình duyệt (đã có Cron 24/7)</option>
+                <option value={15}>Lặp lại mỗi 15 phút</option>
                 <option value={30}>Lặp lại mỗi 30 phút</option>
                 <option value={60}>Lặp lại mỗi 1 giờ</option>
               </select>
@@ -643,14 +840,14 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           </div>
         </div>
 
-        {/* Ô Cookie phiên ĐKKD tùy chọn để mở khóa Trang 2-5 & tải PDF trực tiếp */}
-        {(config.pagesPerTab > 1 || dkkdSessionCookie || cookieBoxOpen) && (
+        {/* Ô Cookie phiên ĐKKD tùy chọn — chỉ mở khi người dùng chủ động chọn chế độ Trang 2-5 hoặc đã gắn Cookie */}
+        {(config.scanStrategy === 'cookie_pages_2_5' || dkkdSessionCookie || cookieBoxOpen) && (
           <div className="p-3 rounded-md border border-slate-200 bg-slate-50/80 space-y-2 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-slate-800 font-semibold">
                 <Lock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
                 <span>
-                  Phiên đăng nhập ĐKKD (mở khóa Trang 2–{Math.max(config.pagesPerTab, 5)} &amp; tải PDF)
+                  Mở rộng Trang 2–{Math.max(config.pagesPerTab, 5)} bằng Cookie phiên ĐKKD (Tùy chọn)
                 </span>
                 {dkkdSessionCookie ? (
                   <span className="text-[11px] font-medium text-emerald-700">
@@ -658,7 +855,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                   </span>
                 ) : (
                   <span className="text-[11px] font-normal text-amber-700">
-                    · Chưa có Cookie (cổng ĐKKD chỉ mở Trang 1 khi chưa đăng nhập)
+                    · Chưa có Cookie (khuyên dùng chế độ Kho gom 24/7 không cần đăng nhập)
                   </span>
                 )}
               </div>
@@ -681,19 +878,19 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                   onClick={() => setCookieBoxOpen((v) => !v)}
                   className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
                 >
-                  {cookieBoxOpen ? 'Thu gọn' : dkkdSessionCookie ? 'Đổi Cookie' : 'Nhập Cookie / Cách quét Trang 2–5'}
+                  {cookieBoxOpen ? 'Thu gọn' : dkkdSessionCookie ? 'Đổi Cookie' : 'Hướng dẫn gắn Cookie / Bookmarklet'}
                 </button>
               </div>
             </div>
 
-            {(cookieBoxOpen || (config.pagesPerTab > 1 && !dkkdSessionCookie)) && (
+            {(cookieBoxOpen || (config.scanStrategy === 'cookie_pages_2_5' && !dkkdSessionCookie)) && (
               <div className="space-y-2 pt-1 border-t border-slate-200/80">
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Cổng <span className="font-mono text-slate-800">bocaodientu.dkkd.gov.vn</span> bắt buộc đăng nhập tài khoản VNeID/ĐKKD mới cho chuyển sang <strong>Trang 2 trở đi</strong>. Bạn có 2 cách:
+                  Cổng <span className="font-mono text-slate-800">bocaodientu.dkkd.gov.vn</span> bắt buộc đăng nhập tài khoản VNeID/ĐKKD để chuyển sang <strong>Trang 2 trở đi</strong>. Nếu bạn không có tài khoản, chỉ cần chọn chế độ <strong>Trang 1 mới nhất + Kho gom 24/7</strong> (hoạt động tự động cả ngày không cần đăng nhập). Trường hợp sau này có tài khoản:
                   <br />
-                  <strong>Cách 1 (Auto qua Worker):</strong> Đăng nhập ĐKKD trên trình duyệt → nhấn <span className="font-mono">F12</span> → tab <em>Network</em> → bấm <span className="font-mono">DefaultAnnouncements.aspx</span> → copy dòng <em>Cookie</em> trong <em>Request Headers</em> dán vào ô dưới (chỉ lưu tạm trong tab này, không lưu lên máy chủ).
+                  <strong>Cách 1 (Cookie qua Worker):</strong> Đăng nhập ĐKKD → nhấn <span className="font-mono">F12</span> → tab <em>Network</em> → chọn <span className="font-mono">DefaultAnnouncements.aspx</span> → copy dòng <em>Cookie</em> dán vào ô dưới (chỉ lưu tạm trong tab này).
                   <br />
-                  <strong>Cách 2 (Nhanh 1 bấm không cần F12):</strong> Dùng{' '}
+                  <strong>Cách 2 (Bookmarklet 1 bấm):</strong> Dùng{' '}
                   <button
                     type="button"
                     onClick={() => void handleCopyBookmarklet()}
@@ -834,7 +1031,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
               <span className="text-xs text-slate-600 inline-flex items-center gap-1.5 font-mono tabular-nums ml-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700" />
-                {fetchingWorker
+                {fetchingWorker || runningServerCron
                   ? workerStageText || 'Đang kết nối cổng ĐKKD qua Cloudflare Worker...'
                   : `${syncProgress.stage} (${syncProgress.processed}/${syncProgress.total}${syncProgress.currentMst ? ` · MST ${syncProgress.currentMst}` : ''})`}
               </span>
@@ -1256,7 +1453,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               })}
             </span>
             <span>·</span>
-            <span>Nguồn: {scanLogs[0].mode}</span>
+            <span>Nguồn: {formatScanModeLabel(scanLogs[0].mode)}</span>
             <span>·</span>
             <span>{scanLogs[0].totalExtracted} bố cáo</span>
             <span>·</span>
