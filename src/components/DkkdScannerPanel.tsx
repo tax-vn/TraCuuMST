@@ -594,7 +594,14 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                     forceAll: bufferStatus.newSinceCount === 0 && bufferStatus.totalStored > 0,
                   })
                 }
-                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                title={
+                  isBusy
+                    ? 'Đang có đợt đồng bộ DB chạy ở bên dưới — chờ xong hoặc bấm Dừng hẳn'
+                    : bufferStatus.totalStored === 0
+                      ? 'Kho 24/7 đang có 0 bố cáo — hãy bấm "Chạy gom ngay trên Server" trước'
+                      : 'Kéo dữ liệu từ Kho gom 24/7 vào Kho DB MST'
+                }
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 disabled:cursor-not-allowed rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <CloudDownload className="w-3.5 h-3.5" />
                 {bufferStatus.newSinceCount > 0
@@ -604,25 +611,25 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
               <button
                 type="button"
-                disabled={isBusy}
+                disabled={runningServerCron || !bufferStatus.reachable}
                 onClick={() => void runServerCronNow()}
-                title="Yêu cầu Cloudflare Worker gom ngay 7 TAB vào Kho 24/7"
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                title="Yêu cầu Cloudflare Worker gom ngay 7 TAB vào Kho 24/7 (chạy độc lập trên Server)"
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 {runningServerCron ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700" />
                 ) : (
                   <Zap className="w-3.5 h-3.5 text-blue-700" />
                 )}
-                Chạy gom ngay trên Server
+                {runningServerCron ? 'Đang gom trên Server...' : 'Chạy gom ngay trên Server'}
               </button>
 
               <button
                 type="button"
-                disabled={bufferStatus.loading || isBusy}
+                disabled={bufferStatus.loading}
                 onClick={() => void refreshBufferStatus()}
                 title="Kiểm tra lại số liệu Kho gom 24/7"
-                className="p-1.5 text-slate-600 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 rounded-md cursor-pointer"
+                className="p-1.5 text-slate-600 bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed rounded-md cursor-pointer"
               >
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${bufferStatus.loading ? 'animate-spin text-blue-700' : ''}`}

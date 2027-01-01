@@ -273,6 +273,7 @@ export function useDkkdAutoScanner({
 
   const engineRef = useRef<DkkdSyncEngine>(new DkkdSyncEngine());
   const workerAbortRef = useRef<AbortController | null>(null);
+  const serverCronAbortRef = useRef<AbortController | null>(null);
   const hasTriggeredStartupRef = useRef<boolean>(false);
 
   // Giữ tham chiếu mới nhất cho các callback hẹn giờ / khởi động
@@ -286,8 +287,10 @@ export function useDkkdAutoScanner({
   canUseDkkdRef.current = canUseDkkd;
   const lastBufferSyncedAtRef = useRef(lastBufferSyncedAt);
   lastBufferSyncedAtRef.current = lastBufferSyncedAt;
+  const runningServerCronRef = useRef(runningServerCron);
+  runningServerCronRef.current = runningServerCron;
 
-  const isBusy = fetchingWorker || syncProgress.running || runningServerCron;
+  const isBusy = fetchingWorker || syncProgress.running;
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
 
@@ -350,6 +353,7 @@ export function useDkkdAutoScanner({
   useEffect(() => {
     if (!canUseDkkd) {
       workerAbortRef.current?.abort();
+      serverCronAbortRef.current?.abort();
       engineRef.current.stop();
       hasTriggeredStartupRef.current = false;
       setFetchingWorker(false);
@@ -549,12 +553,11 @@ export function useDkkdAutoScanner({
   );
 
   const runServerCronNow = useCallback(async () => {
-    if (!canUseDkkdRef.current || isBusyRef.current) return;
+    if (!canUseDkkdRef.current || runningServerCronRef.current) return;
     setRunningServerCron(true);
-    setWorkerErrorBanner(null);
-    setWorkerStageText('Đang kích hoạt Cloudflare Worker gom 7 TAB vào Kho 24/7...');
+    runningServerCronRef.current = true;
     const controller = new AbortController();
-    workerAbortRef.current = controller;
+    serverCronAbortRef.current = controller;
 
     try {
       const res = await triggerDkkdServerCronRun({
@@ -580,8 +583,8 @@ export function useDkkdAutoScanner({
       );
     } finally {
       setRunningServerCron(false);
-      setWorkerStageText('');
-      workerAbortRef.current = null;
+      runningServerCronRef.current = false;
+      serverCronAbortRef.current = null;
     }
   }, [onNotify, refreshBufferStatus]);
 
