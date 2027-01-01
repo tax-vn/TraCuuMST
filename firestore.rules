@@ -132,9 +132,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
           'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy',
-          'loaiHinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
-          'captchaAttempts', 'fetchedAt', 'warning', 'cachedAt', 'createdAt',
-          'updatedAt'
+          'loaiHinh', 'nganhNgheChinh', 'ngayThayDoiThongTin', 'tinhTrangGoc',
+          'mucDoRuiRo', 'captchaAttempts', 'fetchedAt', 'warning', 'cachedAt',
+          'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
         && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
@@ -153,6 +153,7 @@ service cloud.firestore {
         && data.coQuanThue is string && data.coQuanThue.size() <= 200
         && data.ngayDangKy is string && data.ngayDangKy.size() <= 40
         && data.loaiHinh is string && data.loaiHinh.size() <= 120
+        && (!('nganhNgheChinh' in data) || (data.nganhNgheChinh is string && data.nganhNgheChinh.size() <= 300))
         && data.ngayThayDoiThongTin is string && data.ngayThayDoiThongTin.size() <= 40
         && data.tinhTrangGoc is string && data.tinhTrangGoc.size() <= 300
         && data.mucDoRuiRo is string && data.mucDoRuiRo.size() <= 24
@@ -176,9 +177,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'mst', 'source', 'found', 'tenChinhThuc', 'tenQuocTe',
           'tenVietTat', 'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy',
-          'loaiHinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
-          'fetchedAt', 'warning', 'cachedAt', 'updatedByUid', 'createdAt',
-          'updatedAt'
+          'loaiHinh', 'nganhNgheChinh', 'ngayThayDoiThongTin', 'tinhTrangGoc',
+          'mucDoRuiRo', 'fetchedAt', 'warning', 'cachedAt', 'updatedByUid',
+          'createdAt', 'updatedAt'
         ])
         && isValidMstId(data.mst)
         && data.mst == mstId
@@ -194,6 +195,7 @@ service cloud.firestore {
         && data.coQuanThue is string && data.coQuanThue.size() <= 200
         && data.ngayDangKy is string && data.ngayDangKy.size() <= 40
         && data.loaiHinh is string && data.loaiHinh.size() <= 120
+        && (!('nganhNgheChinh' in data) || (data.nganhNgheChinh is string && data.nganhNgheChinh.size() <= 300))
         && data.ngayThayDoiThongTin is string && data.ngayThayDoiThongTin.size() <= 40
         && data.tinhTrangGoc is string && data.tinhTrangGoc.size() <= 300
         && data.mucDoRuiRo is string && data.mucDoRuiRo.size() <= 24
@@ -450,7 +452,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'source', 'found', 'tenChinhThuc', 'tenQuocTe', 'tenVietTat',
             'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy', 'loaiHinh',
-            'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
+            'nganhNgheChinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
             'captchaAttempts', 'fetchedAt', 'warning', 'cachedAt', 'updatedAt'
           ])
           && userProfileExists(userId);
@@ -644,7 +646,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'source', 'found', 'tenChinhThuc', 'tenQuocTe', 'tenVietTat',
           'diaChi', 'nguoiDaiDien', 'coQuanThue', 'ngayDangKy', 'loaiHinh',
-          'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
+          'nganhNgheChinh', 'ngayThayDoiThongTin', 'tinhTrangGoc', 'mucDoRuiRo',
           'fetchedAt', 'warning', 'cachedAt', 'updatedByUid', 'updatedAt'
         ]);
 

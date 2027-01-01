@@ -215,6 +215,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
       value: row.entityType === 'cn' ? 'Cá nhân (CCCD 12 số)' : 'Doanh nghiệp / Chi nhánh',
     },
     { label: 'Loại hình doanh nghiệp', value: resolvedLoaiHinh || '—' },
+    { label: 'Mã ngành chính', value: res?.nganhNgheChinh || '—' },
     { label: 'Tên chính thức', value: res?.tenChinhThuc || '—' },
     { label: 'Tên quốc tế', value: res?.tenQuocTe || '—' },
     { label: 'Tên viết tắt', value: res?.tenVietTat || '—' },

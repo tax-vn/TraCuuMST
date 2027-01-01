@@ -30,6 +30,7 @@ export interface TaxLookupResult {
   coQuanThue: string;
   ngayDangKy?: string;
   loaiHinh?: string;
+  nganhNgheChinh?: string;
   email?: string;
   soDienThoai?: string;
   ngayThayDoiThongTin: string;
@@ -162,6 +163,7 @@ export interface WorkerHealthResponse {
   supportsDkkdPublicPdfSearch?: boolean;
   supportsDkkdPdfOcr?: boolean;
   supportsDkkdCronBuffer?: boolean;
+  supportsMasothueEnrich?: boolean;
   hasDkkdKv?: boolean;
   dkkdBufferCount?: number;
   lastDkkdCronAt?: string | null;

@@ -192,6 +192,12 @@
           "maxLength": 120,
           "description": "Business legal entity type."
         },
+        "nganhNgheChinh": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Primary VSIC business industry code and name."
+        },
         "ngayThayDoiThongTin": {
           "type": "string",
           "maxLength": 40,
@@ -801,6 +807,12 @@
           "minLength": 0,
           "maxLength": 120,
           "description": "Enterprise legal type."
+        },
+        "nganhNgheChinh": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Primary VSIC business industry code and name."
         },
         "ngayThayDoiThongTin": {
           "type": "string",

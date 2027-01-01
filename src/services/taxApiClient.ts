@@ -182,6 +182,7 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
       supportsDkkdPublicPdfSearch: Boolean(data.supportsDkkdPublicPdfSearch),
       supportsDkkdPdfOcr: Boolean(data.supportsDkkdPdfOcr),
       supportsDkkdCronBuffer: Boolean(data.supportsDkkdCronBuffer),
+      supportsMasothueEnrich: Boolean(data.supportsMasothueEnrich),
       hasDkkdKv: Boolean(data.hasDkkdKv),
       dkkdBufferCount:
         typeof data.dkkdBufferCount === 'number' ? data.dkkdBufferCount : 0,
@@ -788,7 +789,8 @@ export async function fetchTaxLookup(params: {
 }
 
 /**
- * Bổ sung Người đại diện pháp luật, Ngày đăng ký, Loại hình doanh nghiệp từ Worker (/api/enrich-company)
+ * Bổ sung Người đại diện pháp luật, Tên quốc tế/viết tắt, Ngày đăng ký, Loại hình doanh nghiệp
+ * từ Worker (/api/enrich-company — kết hợp song song TraTenCongTy + MaSoThue)
  * & chuẩn hóa Cơ quan thuế theo mô hình Thuế cơ sở (QĐ 1378/QĐ-CT).
  */
 async function enrichRepresentativeIfNeeded(
@@ -800,25 +802,40 @@ async function enrichRepresentativeIfNeeded(
 ): Promise<TaxLookupResult> {
   if (!result.found) return result;
 
+  let tenQuocTe = cleanField(result.tenQuocTe);
+  let tenVietTat = cleanField(result.tenVietTat);
   let nguoiDaiDien = result.nguoiDaiDien;
   let diaChi = result.diaChi;
   let ngayDangKy = formatRegistrationDate(result.ngayDangKy);
   let explicitLoaiHinh = cleanField(result.loaiHinh);
+  let nganhNgheChinh = cleanField(result.nganhNgheChinh);
+  let rawCoQuanThue = cleanField(result.coQuanThue);
   let email = cleanField(result.email);
   let soDienThoai = cleanField(result.soDienThoai);
 
   if (
-    (!nguoiDaiDien || !ngayDangKy || !explicitLoaiHinh || !soDienThoai || !email) &&
+    (!nguoiDaiDien ||
+      !ngayDangKy ||
+      !explicitLoaiHinh ||
+      !nganhNgheChinh ||
+      !tenQuocTe ||
+      !tenVietTat ||
+      !soDienThoai ||
+      !email) &&
     entityType === 'dn' &&
     baseUrl
   ) {
     try {
       const enrichRes = await fetchJsonWithTimeout<{
         ok?: boolean;
+        tenQuocTe?: string;
+        tenVietTat?: string;
         nguoiDaiDien?: string;
         diaChi?: string;
         ngayDangKy?: string;
         loaiHinh?: string;
+        nganhNgheChinh?: string;
+        coQuanThue?: string;
         email?: string;
         soDienThoai?: string;
         soDienThoaiImg?: string;
@@ -829,16 +846,24 @@ async function enrichRepresentativeIfNeeded(
           method: 'GET',
           headers: { Accept: 'application/json' },
         },
-        6500,
+        8000,
         signal,
       );
       if (enrichRes.ok && enrichRes.data?.ok) {
+        tenQuocTe = tenQuocTe || cleanField(enrichRes.data.tenQuocTe);
+        tenVietTat = tenVietTat || cleanField(enrichRes.data.tenVietTat);
         nguoiDaiDien = nguoiDaiDien || cleanField(enrichRes.data.nguoiDaiDien);
         diaChi = diaChi || cleanField(enrichRes.data.diaChi);
         ngayDangKy = ngayDangKy || formatRegistrationDate(enrichRes.data.ngayDangKy);
         explicitLoaiHinh = explicitLoaiHinh || cleanField(enrichRes.data.loaiHinh);
+        nganhNgheChinh = nganhNgheChinh || cleanField(enrichRes.data.nganhNgheChinh);
+        rawCoQuanThue = rawCoQuanThue || cleanField(enrichRes.data.coQuanThue);
         email = email || cleanField(enrichRes.data.email);
-        soDienThoai = soDienThoai || cleanField(enrichRes.data.soDienThoai);
+
+        const candidatePhone = cleanField(enrichRes.data.soDienThoai);
+        if (!soDienThoai && candidatePhone && !/[xX*#]/.test(candidatePhone)) {
+          soDienThoai = candidatePhone;
+        }
 
         if (!soDienThoai && enrichRes.data.soDienThoaiImg) {
           const decodedPhone = await ocrPhoneFromDataUrl(enrichRes.data.soDienThoaiImg);
@@ -855,16 +880,19 @@ async function enrichRepresentativeIfNeeded(
   }
 
   const resolvedMst = result.mst || mst;
-  const coQuanThue = resolveTaxAuthority(resolvedMst, diaChi, result.coQuanThue);
+  const coQuanThue = resolveTaxAuthority(resolvedMst, diaChi, rawCoQuanThue);
   const loaiHinh = resolveBusinessType(result.tenChinhThuc, entityType, resolvedMst, explicitLoaiHinh);
 
   return {
     ...result,
+    tenQuocTe,
+    tenVietTat,
     nguoiDaiDien,
     diaChi,
     coQuanThue,
     ngayDangKy,
     loaiHinh,
+    nganhNgheChinh: nganhNgheChinh || undefined,
     email: email || undefined,
     soDienThoai: soDienThoai || undefined,
   };

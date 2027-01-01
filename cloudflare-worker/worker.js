@@ -25,6 +25,7 @@ const DKKD_PUBLIC_PORTAL_URLS = [
   'https://dichvuthongtin.dkkd.gov.vn/inf/Public/Default.aspx',
   'https://dichvuthongtin.dkkd.gov.vn/',
 ];
+const MASOTHUE_ORIGIN = 'https://masothue.com';
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const VISION_HTTP_TIMEOUT_MS = 12000;
@@ -127,6 +128,7 @@ export default {
           supportsDkkdPublicPdfSearch: true,
           supportsDkkdPdfOcr: true,
           supportsDkkdCronBuffer: true,
+          supportsMasothueEnrich: true,
           hasDkkdKv,
           dkkdBufferCount,
           lastDkkdCronAt,
@@ -2322,24 +2324,389 @@ async function lookupEsgoo(mst) {
 }
 
 /* ============================================================================
- * BỔ SUNG NGƯỜI ĐẠI DIỆN PHÁP LUẬT, NGÀY ĐĂNG KÝ & LOẠI HÌNH (/api/enrich-company)
+ * BỔ SUNG HỒ SƠ DOANH NGHIỆP ĐA NGUỒN: TRATENCONGTY + MASOTHUE (/api/enrich-company)
  * ========================================================================== */
 
-async function handleEnrichCompany(url, corsHeaders) {
-  const rawMst = (url.searchParams.get('mst') || '').trim();
-  const cleanMst = normalizeMstInput(rawMst);
-  if (!cleanMst) {
-    return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
+function isAllowedTratencongtyUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'tratencongty.com' || parsed.hostname === 'www.tratencongty.com')
+    );
+  } catch {
+    return false;
   }
+}
 
-  const emptyPayload = {
-    ok: true,
-    nguoiDaiDien: '',
-    diaChi: '',
-    ngayDangKy: '',
-    loaiHinh: '',
+function isAllowedMasothueUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'masothue.com' || parsed.hostname === 'www.masothue.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isCloudflareChallengeHtml(html, status) {
+  if (status === 403 || status === 503 || status === 429) return true;
+  const head = String(html || '').slice(0, 4000);
+  return (
+    /just a moment\.\.\./i.test(head) ||
+    /cf-browser-verification/i.test(head) ||
+    /cdn-cgi\/challenge-platform/i.test(head) ||
+    /enable javascript and cookies to continue/i.test(head)
+  );
+}
+
+function sanitizeEnrichedPhone(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  // Loại bỏ số bị che trên masothue.com (VD: 091234xxxx, 0912***678, "Bị ẩn theo yêu cầu...")
+  if (/[xX*#]|bị\s*ẩn|bi\s*an|đang\s*cập\s*nhật|dang\s*cap\s*nhat/i.test(s)) {
+    return '';
+  }
+  let digits = s.replace(/\D/g, '');
+  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 12) {
+    digits = `0${digits.slice(2)}`;
+  }
+  if (digits.length < 9 || digits.length > 11) return '';
+  if (!digits.startsWith('0')) return '';
+  if (/^(1800|1900|000000)/.test(digits)) return '';
+  return digits;
+}
+
+function sanitizeEnrichedEmail(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || /[*x]{3,}/i.test(s)) return '';
+  const m = s.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i);
+  if (!m) return '';
+  const email = m[0].toLowerCase();
+  if (
+    /@(?:tratencongty\.com|masothue\.com|example\.com|dkkd\.gov\.vn|mpi\.gov\.vn|gdt\.gov\.vn)$/i.test(
+      email,
+    )
+  ) {
+    return '';
+  }
+  return email;
+}
+
+function normalizeEnrichedDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) {
+    return `${iso[3].padStart(2, '0')}/${iso[2].padStart(2, '0')}/${iso[1]}`;
+  }
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
+  }
+  return '';
+}
+
+async function fetchMasothueSafe(targetUrl, options = {}, timeoutMs = 4500) {
+  let currentUrl = targetUrl;
+  let method = (options.method || 'GET').toUpperCase();
+  let body = options.body;
+  const baseHeaders = {
+    'User-Agent': BROWSER_UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+    Referer: `${MASOTHUE_ORIGIN}/`,
+    ...(options.headers || {}),
   };
 
+  for (let hop = 0; hop < 4; hop++) {
+    if (!isAllowedMasothueUrl(currentUrl)) return null;
+    const res = await fetchWithTimeout(
+      currentUrl,
+      {
+        method,
+        headers: baseHeaders,
+        body: method === 'POST' ? body : undefined,
+        redirect: 'manual',
+      },
+      timeoutMs,
+    );
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) return { res, finalUrl: currentUrl };
+      const nextUrl = new URL(loc, currentUrl).toString();
+      if (!isAllowedMasothueUrl(nextUrl)) return null;
+      currentUrl = nextUrl;
+      method = 'GET';
+      body = undefined;
+      continue;
+    }
+
+    return { res, finalUrl: currentUrl };
+  }
+
+  return null;
+}
+
+function parseMasothueProfileHtml(html, cleanMst) {
+  const str = String(html || '');
+  if (!str || !/table-taxinfo/i.test(str)) return null;
+
+  const targetDigits = cleanMst.replace(/\D/g, '');
+  const tableMatch = str.match(/<table[^>]*class=["'][^"']*table-taxinfo[^"']*["'][^>]*>([\s\S]*?)<\/table>/i);
+  if (!tableMatch) return null;
+  const tableHtml = tableMatch[1];
+
+  const rows = [];
+  const trRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let trMatch;
+  while ((trMatch = trRegex.exec(tableHtml)) !== null) {
+    const rowHtml = trMatch[1];
+    const cells = [];
+    const tdRegex = /<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi;
+    let tdMatch;
+    while ((tdMatch = tdRegex.exec(rowHtml)) !== null) {
+      cells.push(tdMatch[1]);
+    }
+    if (cells.length >= 2) {
+      rows.push({
+        label: removeVietnameseTones(cleanHtmlText(cells[0])).toLowerCase().trim(),
+        rawValueHtml: cells[1],
+        value: cleanHtmlText(cells[1]).replace(/\s+/g, ' ').trim(),
+      });
+    }
+  }
+
+  // Kiểm tra chính xác MST trên trang hồ sơ (tránh ghép nhầm công ty khác)
+  const mstRow = rows.find((r) => r.label.includes('ma so thue'));
+  if (mstRow) {
+    const foundDigits = mstRow.value.replace(/\D/g, '');
+    if (foundDigits && foundDigits !== targetDigits) {
+      return null;
+    }
+  } else if (!str.includes(cleanMst) && !str.replace(/\D/g, '').includes(targetDigits)) {
+    return null;
+  }
+
+  const headerNameMatch =
+    tableHtml.match(/<th[^>]*colspan=["']2["'][^>]*>([\s\S]*?)<\/th>/i) ||
+    str.match(/<h1[^>]*class=["'][^"']*h1[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i);
+  let tenChinhThuc = headerNameMatch ? cleanHtmlText(headerNameMatch[1]).trim() : '';
+  if (tenChinhThuc) {
+    // Bỏ tiền tố "0123456789 - " nếu lấy từ h1
+    tenChinhThuc = tenChinhThuc.replace(new RegExp(`^${targetDigits}(?:-\\d{3})?\\s*[-–:]\\s*`, 'i'), '').trim();
+  }
+
+  const findRow = (pred) => rows.find((r) => pred(r.label));
+
+  const tenQuocTeRow = findRow((l) => l.includes('ten quoc te'));
+  const tenVietTatRow = findRow((l) => l.includes('ten viet tat'));
+  const diaChiRow = findRow(
+    (l) => l === 'dia chi' || l.includes('dia chi thue') || l.includes('dia chi tru so'),
+  );
+  const repRow = findRow((l) => l.includes('nguoi dai dien'));
+  const phoneRow = findRow((l) => l.includes('dien thoai'));
+  const emailRow = findRow((l) => l.includes('email') || l.includes('thu dien tu'));
+  const dateRow = findRow((l) => l.includes('ngay hoat dong') || l.includes('ngay cap'));
+  const taxOfficeRow = findRow((l) => l.includes('quan ly boi'));
+  const typeRow = findRow((l) => l.includes('loai hinh'));
+  const industryRow = findRow(
+    (l) => l.includes('nganh nghe chinh') || l.includes('nganh nghe kinh doanh'),
+  );
+
+  let nguoiDaiDien = '';
+  if (repRow) {
+    const repLinkMatch =
+      repRow.rawValueHtml.match(/<span[^>]*itemprop=["']name["'][^>]*>([\s\S]*?)<\/span>/i) ||
+      repRow.rawValueHtml.match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+    nguoiDaiDien = (repLinkMatch ? cleanHtmlText(repLinkMatch[1]) : repRow.value)
+      .split(/Ngoài ra|Cập nhật|Xem thêm/i)[0]
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (/^(đang cập nhật|chưa cập nhật|-|—)$/i.test(nguoiDaiDien)) {
+      nguoiDaiDien = '';
+    }
+  }
+
+  const cleanOptional = (val) => {
+    const s = String(val || '').replace(/\s+/g, ' ').trim();
+    if (!s || /^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(s)) return '';
+    return s;
+  };
+
+  const formatMainIndustry = (raw) => {
+    const cleaned = cleanOptional(raw)
+      .replace(/\s*\(ch[ií]nh\)\s*/gi, ' ')
+      .replace(/\s*(?:Xem thêm|Chi tiết:).*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return '';
+    const codeNameMatch = cleaned.match(/^(\d{4,5})\s*[-–:\s]\s*(.+)$/);
+    const formatted = codeNameMatch
+      ? `${codeNameMatch[1]} - ${codeNameMatch[2].trim()}`
+      : cleaned;
+    return formatted.slice(0, 300);
+  };
+
+  let nganhNgheChinh = formatMainIndustry(industryRow?.value);
+  if (!nganhNgheChinh) {
+    // Quét bảng "Ngành nghề kinh doanh" bên dưới table-taxinfo trên masothue.com (dòng chính thường in đậm <strong>/<b> hoặc gắn "(Chính)")
+    const otherTableRegex = /<table[^>]*>([\s\S]*?)<\/table>/gi;
+    let tblMatch;
+    let firstCandidate = '';
+    while ((tblMatch = otherTableRegex.exec(str)) !== null) {
+      const fullTbl = tblMatch[0];
+      if (/table-taxinfo/i.test(fullTbl)) continue;
+      const tblInner = tblMatch[1];
+      const normTblHeader = removeVietnameseTones(cleanHtmlText(tblInner.slice(0, 400))).toLowerCase();
+      if (!normTblHeader.includes('nganh') && !/<td>\s*<strong>\s*<a[^>]*>\s*\d{4,5}\s*<\/a>/i.test(tblInner)) {
+        continue;
+      }
+
+      const rowRe = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+      let rm;
+      while ((rm = rowRe.exec(tblInner)) !== null) {
+        const tdCells = [];
+        const tdRe = /<td[^>]*>([\s\S]*?)<\/td>/gi;
+        let tm;
+        while ((tm = tdRe.exec(rm[1])) !== null) {
+          tdCells.push(tm[1]);
+        }
+        if (tdCells.length < 2) continue;
+
+        const codeText = cleanHtmlText(tdCells[0]).replace(/\s+/g, ' ').trim();
+        const codeMatch = codeText.match(/^(\d{4,5})$/);
+        if (!codeMatch) continue;
+
+        const descText = cleanHtmlText(tdCells[1]).replace(/\s+/g, ' ').trim();
+        if (!descText) continue;
+
+        const formatted = formatMainIndustry(`${codeMatch[1]} - ${descText}`);
+        if (!firstCandidate && formatted) {
+          firstCandidate = formatted;
+        }
+
+        const isMain =
+          /<(?:strong|b)\b/i.test(tdCells[0]) ||
+          /<(?:strong|b)\b/i.test(tdCells[1]) ||
+          /\(ch[ií]nh\)/i.test(descText);
+        if (isMain && formatted) {
+          nganhNgheChinh = formatted;
+          break;
+        }
+      }
+      if (nganhNgheChinh) break;
+    }
+    if (!nganhNgheChinh && firstCandidate) {
+      nganhNgheChinh = firstCandidate;
+    }
+  }
+
+  return {
+    tenChinhThuc: cleanOptional(tenChinhThuc),
+    tenQuocTe: cleanOptional(tenQuocTeRow?.value),
+    tenVietTat: cleanOptional(tenVietTatRow?.value),
+    nguoiDaiDien: cleanOptional(nguoiDaiDien),
+    diaChi: cleanOptional(diaChiRow?.value),
+    ngayDangKy: normalizeEnrichedDate(dateRow?.value),
+    coQuanThue: cleanOptional(taxOfficeRow?.value),
+    loaiHinh: cleanOptional(typeRow?.value),
+    nganhNgheChinh,
+    soDienThoai: sanitizeEnrichedPhone(phoneRow?.value),
+    email: sanitizeEnrichedEmail(emailRow?.value),
+  };
+}
+
+async function enrichFromMasothue(cleanMst) {
+  try {
+    let profileUrl = '';
+    let profileHtml = '';
+
+    // Cách 1: Thử endpoint AJAX nhẹ của masothue.com để lấy thẳng URL hồ sơ doanh nghiệp
+    try {
+      const ajaxResult = await fetchMasothueSafe(
+        `${MASOTHUE_ORIGIN}/Ajax/Search`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            'X-Requested-With': 'XMLHttpRequest',
+            Accept: 'application/json, text/javascript, */*; q=0.01',
+            Origin: MASOTHUE_ORIGIN,
+          },
+          body: new URLSearchParams({
+            q: cleanMst,
+            type: 'auto',
+            'force-search': '1',
+          }).toString(),
+        },
+        3800,
+      );
+      if (ajaxResult?.res?.ok) {
+        const ct = ajaxResult.res.headers.get('content-type') || '';
+        const text = await ajaxResult.res.text();
+        if (ct.includes('application/json') || text.trim().startsWith('{')) {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed.url === 'string' && parsed.url.trim()) {
+            const candidate = new URL(parsed.url.trim(), MASOTHUE_ORIGIN).toString();
+            if (isAllowedMasothueUrl(candidate)) {
+              profileUrl = candidate;
+            }
+          }
+        }
+      }
+    } catch {
+      // Bỏ qua nếu Ajax/Search bị chặn hoặc timeout, chuyển sang tìm HTML chuẩn
+    }
+
+    // Cách 2: Nếu chưa có URL hồ sơ -> tìm qua /Search/?q={mst}&type=auto&force-search=1
+    if (!profileUrl) {
+      const searchResult = await fetchMasothueSafe(
+        `${MASOTHUE_ORIGIN}/Search/?q=${encodeURIComponent(cleanMst)}&type=auto&force-search=1`,
+        { method: 'GET' },
+        4500,
+      );
+      if (!searchResult?.res) return null;
+      const html = await searchResult.res.text();
+      if (isCloudflareChallengeHtml(html, searchResult.res.status)) return null;
+
+      if (/table-taxinfo/i.test(html)) {
+        profileHtml = html;
+      } else {
+        const escapedMst = cleanMst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const linkRegex = new RegExp(
+          `href=["']((?:https?:\\/\\/(?:www\\.)?masothue\\.com)?\\/${escapedMst}-[a-z0-9-]+)["']`,
+          'i',
+        );
+        const match = html.match(linkRegex);
+        if (match && match[1]) {
+          const candidate = new URL(match[1], MASOTHUE_ORIGIN).toString();
+          if (isAllowedMasothueUrl(candidate)) {
+            profileUrl = candidate;
+          }
+        }
+      }
+    }
+
+    if (!profileHtml && profileUrl) {
+      const detailResult = await fetchMasothueSafe(profileUrl, { method: 'GET' }, 4500);
+      if (!detailResult?.res) return null;
+      const html = await detailResult.res.text();
+      if (isCloudflareChallengeHtml(html, detailResult.res.status)) return null;
+      profileHtml = html;
+    }
+
+    if (!profileHtml) return null;
+    return parseMasothueProfileHtml(profileHtml, cleanMst);
+  } catch {
+    return null;
+  }
+}
+
+async function enrichFromTratencongty(cleanMst) {
   try {
     const searchRes = await fetchWithTimeout(
       `https://www.tratencongty.com/search/${encodeURIComponent(cleanMst)}`,
@@ -2350,18 +2717,16 @@ async function handleEnrichCompany(url, corsHeaders) {
           'Accept-Language': 'vi-VN,vi;q=0.9',
         },
       },
-      5000,
+      4500,
     );
-    if (!searchRes.ok) {
-      return jsonResponse(emptyPayload, 200, corsHeaders);
-    }
+    if (!searchRes.ok) return null;
 
     const searchHtml = await searchRes.text();
     const linkMatch = searchHtml.match(
       /href=["'](https:\/\/www\.tratencongty\.com\/company\/[^"']+)["']/i,
     );
-    if (!linkMatch || !linkMatch[1]) {
-      return jsonResponse(emptyPayload, 200, corsHeaders);
+    if (!linkMatch || !linkMatch[1] || !isAllowedTratencongtyUrl(linkMatch[1])) {
+      return null;
     }
 
     const detailRes = await fetchWithTimeout(
@@ -2374,11 +2739,9 @@ async function handleEnrichCompany(url, corsHeaders) {
           Referer: `https://www.tratencongty.com/search/${encodeURIComponent(cleanMst)}`,
         },
       },
-      5000,
+      4500,
     );
-    if (!detailRes.ok) {
-      return jsonResponse(emptyPayload, 200, corsHeaders);
-    }
+    if (!detailRes.ok) return null;
 
     const detailHtml = await detailRes.text();
     const plain = cleanHtmlText(
@@ -2407,14 +2770,14 @@ async function handleEnrichCompany(url, corsHeaders) {
 
     const repMatch =
       mainSection.match(
-        /Đại diện pháp luật\s*:\s*([^:]{2,80}?)(?=\s+(?:Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Mã số thuế|Địa chỉ|Loại hình|$))/i,
+        /Đại diện pháp luật\s*:\s*([^:]{2,80}?)(?=\s+(?:Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Mã số thuế|Địa chỉ|Loại hình|Ngành nghề|$))/i,
       ) ||
       mainSection.match(
-        /Giám đốc công ty\s*:\s*([^:]{2,80}?)(?=\s+(?:Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|$))/i,
+        /Giám đốc công ty\s*:\s*([^:]{2,80}?)(?=\s+(?:Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Ngành nghề|$))/i,
       );
 
     const addrMatch = mainSection.match(
-      /Địa chỉ\s*:\s*([^:]{5,240}?)(?=\s+(?:Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|$))/i,
+      /Địa chỉ\s*:\s*([^:]{5,240}?)(?=\s+(?:Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Ngành nghề|$))/i,
     );
 
     const dateMatch =
@@ -2422,8 +2785,16 @@ async function handleEnrichCompany(url, corsHeaders) {
       mainSection.match(/Ngày hoạt động\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
 
     const typeMatch = mainSection.match(
-      /Loại hình hoạt động\s*:\s*([^:]{3,100}?)(?=\s+(?:Mã số thuế|Địa chỉ|Đại diện pháp luật|Ngày cấp|Ngày hoạt động|$))/i,
+      /Loại hình hoạt động\s*:\s*([^:]{3,100}?)(?=\s+(?:Mã số thuế|Địa chỉ|Đại diện pháp luật|Ngày cấp|Ngày hoạt động|Ngành nghề|$))/i,
     );
+
+    const industryMatch =
+      mainSection.match(
+        /Ngành nghề chính\s*:\s*([^:]{3,280}?)(?=\s+(?:Ngành nghề|Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Mã số thuế|Địa chỉ|Loại hình|Cơ quan thuế|$))/i,
+      ) ||
+      mainSection.match(
+        /Ngành nghề kinh doanh\s*:\s*([^:]{3,280}?)(?=\s+(?:Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Trạng thái|Mã số thuế|Địa chỉ|Loại hình|Cơ quan thuế|$))/i,
+      );
 
     const phoneMatch = mainSection.match(
       /Điện thoại(?:\s+trụ sở)?\s*:\s*([0-9+().,\-\s]{8,24})/i,
@@ -2433,31 +2804,68 @@ async function handleEnrichCompany(url, corsHeaders) {
     const filteredEmail =
       emailMatches.find((e) => !/tratencongty|example\.com/i.test(e)) || '';
 
-    const nguoiDaiDien = repMatch ? repMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const diaChi = addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const ngayDangKy = dateMatch ? dateMatch[1].trim() : '';
-    const loaiHinh = typeMatch ? typeMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const soDienThoai = phoneMatch ? phoneMatch[1].replace(/\s+/g, ' ').trim() : '';
-    const email = filteredEmail.trim();
+    const rawTtcIndustry = industryMatch ? industryMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const nganhNgheChinh =
+      rawTtcIndustry && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawTtcIndustry)
+        ? rawTtcIndustry.slice(0, 300)
+        : '';
 
-    return jsonResponse(
-      {
-        ok: true,
-        nguoiDaiDien,
-        diaChi,
-        ngayDangKy,
-        loaiHinh,
-        soDienThoai,
-        soDienThoaiImg,
-        email,
-        emailImg,
-      },
-      200,
-      corsHeaders,
-    );
+    return {
+      nguoiDaiDien: repMatch ? repMatch[1].replace(/\s+/g, ' ').trim() : '',
+      diaChi: addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '',
+      ngayDangKy: dateMatch ? dateMatch[1].trim() : '',
+      loaiHinh: typeMatch ? typeMatch[1].replace(/\s+/g, ' ').trim() : '',
+      nganhNgheChinh,
+      soDienThoai: sanitizeEnrichedPhone(phoneMatch ? phoneMatch[1] : ''),
+      soDienThoaiImg,
+      email: sanitizeEnrichedEmail(filteredEmail),
+      emailImg,
+    };
   } catch {
-    return jsonResponse(emptyPayload, 200, corsHeaders);
+    return null;
   }
+}
+
+async function handleEnrichCompany(url, corsHeaders) {
+  const rawMst = (url.searchParams.get('mst') || '').trim();
+  const cleanMst = normalizeMstInput(rawMst);
+  if (!cleanMst) {
+    return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const [ttcSettled, mstSettled] = await Promise.allSettled([
+    enrichFromTratencongty(cleanMst),
+    enrichFromMasothue(cleanMst),
+  ]);
+
+  const ttc = ttcSettled.status === 'fulfilled' ? ttcSettled.value : null;
+  const mstSite = mstSettled.status === 'fulfilled' ? mstSettled.value : null;
+
+  const sources = [];
+  if (ttc) sources.push('tratencongty');
+  if (mstSite) sources.push('masothue');
+
+  return jsonResponse(
+    {
+      ok: true,
+      sources,
+      tenChinhThuc: mstSite?.tenChinhThuc || '',
+      tenQuocTe: mstSite?.tenQuocTe || '',
+      tenVietTat: mstSite?.tenVietTat || '',
+      nguoiDaiDien: ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || '',
+      diaChi: ttc?.diaChi || mstSite?.diaChi || '',
+      ngayDangKy: ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
+      loaiHinh: ttc?.loaiHinh || mstSite?.loaiHinh || '',
+      coQuanThue: mstSite?.coQuanThue || '',
+      nganhNgheChinh: mstSite?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
+      soDienThoai: ttc?.soDienThoai || mstSite?.soDienThoai || '',
+      soDienThoaiImg: ttc?.soDienThoaiImg || '',
+      email: ttc?.email || mstSite?.email || '',
+      emailImg: ttc?.emailImg || '',
+    },
+    200,
+    corsHeaders,
+  );
 }
 
 /* ============================================================================

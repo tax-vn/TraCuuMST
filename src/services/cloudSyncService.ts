@@ -281,6 +281,7 @@ export async function getCloudCachedMst(
       coQuanThue: clampStr(d.coQuanThue, 200),
       ngayDangKy: clampStr(d.ngayDangKy, 40),
       loaiHinh: clampStr(d.loaiHinh, 120),
+      nganhNgheChinh: clampStr(d.nganhNgheChinh, 300),
       ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
       tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
       mucDoRuiRo: safeEnum<RiskLevel>(
@@ -318,6 +319,7 @@ export async function savePublicMstRecord(
     coQuanThue: clampStr(result.coQuanThue, 200),
     ngayDangKy: clampStr(result.ngayDangKy, 40),
     loaiHinh: clampStr(result.loaiHinh, 120),
+    nganhNgheChinh: clampStr(result.nganhNgheChinh, 300),
     ngayThayDoiThongTin: clampStr(result.ngayThayDoiThongTin, 40),
     tinhTrangGoc: clampStr(result.tinhTrangGoc, 300),
     mucDoRuiRo: safeEnum<RiskLevel>(
@@ -417,6 +419,7 @@ export async function getPublicMstRecord(
       coQuanThue: clampStr(d.coQuanThue, 200),
       ngayDangKy: clampStr(d.ngayDangKy, 40),
       loaiHinh: clampStr(d.loaiHinh, 120),
+      nganhNgheChinh: clampStr(d.nganhNgheChinh, 300),
       ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
       tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
       mucDoRuiRo: safeEnum<RiskLevel>(
@@ -488,6 +491,7 @@ export async function pullPublicMstDirectory(
             coQuanThue: clampStr(d.coQuanThue, 200),
             ngayDangKy: clampStr(d.ngayDangKy, 40),
             loaiHinh: clampStr(d.loaiHinh, 120),
+            nganhNgheChinh: clampStr(d.nganhNgheChinh, 300),
             ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
             tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
             mucDoRuiRo: safeEnum<RiskLevel>(
@@ -638,6 +642,7 @@ export async function saveCloudCachedMst(
     coQuanThue: clampStr(result.coQuanThue, 200),
     ngayDangKy: clampStr(result.ngayDangKy, 40),
     loaiHinh: clampStr(result.loaiHinh, 120),
+    nganhNgheChinh: clampStr(result.nganhNgheChinh, 300),
     ngayThayDoiThongTin: clampStr(result.ngayThayDoiThongTin, 40),
     tinhTrangGoc: clampStr(result.tinhTrangGoc, 300),
     mucDoRuiRo: safeEnum<RiskLevel>(
@@ -711,6 +716,7 @@ export async function pullRecentCloudCache(
             coQuanThue: clampStr(d.coQuanThue, 200),
             ngayDangKy: clampStr(d.ngayDangKy, 40),
             loaiHinh: clampStr(d.loaiHinh, 120),
+            nganhNgheChinh: clampStr(d.nganhNgheChinh, 300),
             ngayThayDoiThongTin: clampStr(d.ngayThayDoiThongTin, 40),
             tinhTrangGoc: clampStr(d.tinhTrangGoc, 300),
             mucDoRuiRo: safeEnum<RiskLevel>(

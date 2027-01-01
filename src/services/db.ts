@@ -206,11 +206,16 @@ export async function saveCachedResult(
   const sanitized = stripSensitiveContacts(result);
   const existing = await db.mstCache.get(mstKey).catch(() => undefined);
 
+  const mergedData: TaxLookupResult = {
+    ...sanitized,
+    nganhNgheChinh: sanitized.nganhNgheChinh || existing?.data?.nganhNgheChinh || undefined,
+  };
+
   await db.mstCache.put({
     mst: mstKey,
-    source: sanitized.source,
-    fetchedAt: sanitized.fetchedAt || new Date().toISOString(),
-    data: sanitized,
+    source: mergedData.source,
+    fetchedAt: mergedData.fetchedAt || new Date().toISOString(),
+    data: mergedData,
     dkkdTab: extraMeta?.dkkdTab ?? existing?.dkkdTab,
     dkkdLoaiThongBao: extraMeta?.dkkdLoaiThongBao ?? existing?.dkkdLoaiThongBao,
     dkkdThoiGianPhatSinh: extraMeta?.dkkdThoiGianPhatSinh ?? existing?.dkkdThoiGianPhatSinh,
@@ -245,12 +250,17 @@ export async function bulkMergeCachedResults(
       (entry.cachedAt ? new Date(entry.cachedAt).toISOString() : new Date().toISOString());
     const incomingTs = new Date(incomingIso).getTime() || entry.cachedAt || 0;
 
-    if (!existing || incomingTs > existingTs) {
+    const bringsIndustry = Boolean(sanitized.nganhNgheChinh && !existing?.data?.nganhNgheChinh);
+    if (!existing || incomingTs > existingTs || bringsIndustry) {
+      const mergedData: TaxLookupResult = {
+        ...(incomingTs >= existingTs || !existing ? sanitized : existing.data),
+        nganhNgheChinh: sanitized.nganhNgheChinh || existing?.data?.nganhNgheChinh || undefined,
+      };
       toPut.push({
         mst: entry.mst,
-        source: sanitized.source,
-        fetchedAt: incomingIso,
-        data: sanitized,
+        source: mergedData.source,
+        fetchedAt: incomingTs >= existingTs || !existing ? incomingIso : existing.fetchedAt,
+        data: mergedData,
         dkkdTab: existing?.dkkdTab,
         dkkdLoaiThongBao: existing?.dkkdLoaiThongBao,
         dkkdThoiGianPhatSinh: existing?.dkkdThoiGianPhatSinh,

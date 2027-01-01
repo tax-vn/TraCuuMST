@@ -234,6 +234,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'Chưa cập nhật bản Worker mới'}
                       </strong>
                     </div>
+                    <div>
+                      Bổ sung hồ sơ DN đa nguồn (TraTenCongTy + MaSoThue):{' '}
+                      <strong>
+                        {healthResult.supportsMasothueEnrich
+                          ? 'Sẵn sàng (chạy song song, tự lọc SĐT bị che)'
+                          : 'Chưa cập nhật bản Worker mới'}
+                      </strong>
+                    </div>
                   </div>
                 ) : (
                   <p className="pl-5.5">{healthResult.error}</p>
