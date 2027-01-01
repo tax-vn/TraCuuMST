@@ -14,12 +14,10 @@ binding = "AI"
 [triggers]
 crons = ["*/15 * * * *"]
 
-# (Khuyến nghị — 0 VNĐ) Kho đệm cuốn chiếu 7 ngày cho dữ liệu gom ngầm 24/7:
-# Tạo 1 KV Namespace miễn phí trên Cloudflare Dashboard -> Storage & Databases -> KV,
-# rồi khai báo binding tại đây (bỏ dấu # ở 3 dòng dưới và điền ID thật) để giữ nguyên binding sau mỗi lần auto-deploy:
-# [[kv_namespaces]]
-# binding = "DKKD_KV"
-# id = "DIEN_KV_NAMESPACE_ID_CUA_BAN_VAO_DAY"
+# Kho đệm cuốn chiếu 7 ngày (0 VNĐ) lưu toàn bộ Bố cáo ĐKKD gom ngầm 24/7 kể cả khi tắt máy.
+[[kv_namespaces]]
+binding = "DKKD_KV"
+id = "bf880df1982b45528a88a92a5db398cb"
 
 [observability]
 enabled = true
