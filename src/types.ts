@@ -159,6 +159,8 @@ export interface WorkerHealthResponse {
   supportsLocalSession?: boolean;
   supportsDkkdScan?: boolean;
   supportsDkkdPdf?: boolean;
+  supportsDkkdPublicPdfSearch?: boolean;
+  supportsDkkdPdfOcr?: boolean;
   supportsDkkdCronBuffer?: boolean;
   hasDkkdKv?: boolean;
   dkkdBufferCount?: number;
@@ -359,6 +361,8 @@ export interface DkkdAnnouncementRecord {
   pdfInputName?: string;
   syncStatus: DkkdSyncStatus;
   pdfStatus?: DkkdPdfStatus;
+  pdfUsedVisionAi?: boolean;
+  pdfSource?: 'public-search' | 'direct' | 'postback';
   hasExtractedEmail?: boolean;
   hasExtractedPhone?: boolean;
   errorMessage?: string;
@@ -396,6 +400,9 @@ export interface DkkdPdfExtractResult {
   tabId?: DkkdTabId;
   rawTextPreview?: string;
   usedOcrFallback?: boolean;
+  ocrProvider?: string;
+  ocrModel?: string;
+  pdfSource?: 'public-search' | 'direct' | 'postback';
   error?: string;
 }
 

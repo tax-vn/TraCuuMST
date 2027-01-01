@@ -122,6 +122,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 }) => {
   const {
     canUseDkkd,
+    workerBaseUrl,
     config,
     updateConfig,
     dkkdSessionCookie,
@@ -300,7 +301,10 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
 
     try {
       for (const file of pdfFiles) {
-        const res = await parseDkkdPdfFile(file);
+        const res = await parseDkkdPdfFile(file, {
+          baseUrl: workerBaseUrl,
+          tabId: fallbackTabId,
+        });
         if (!res.ok || !res.mst) {
           failedCount += 1;
           continue;
@@ -341,7 +345,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
       } else {
         onNotify(
           'err',
-          'Không tìm thấy Mã số doanh nghiệp trong các file PDF vừa tải lên (lưu ý: PDF dạng ảnh scan không có lớp văn bản).',
+          'Không tìm thấy Mã số doanh nghiệp trong các file PDF vừa tải lên (đã kiểm tra cả lớp chữ và Vision AI OCR).',
         );
       }
     } finally {
@@ -944,8 +948,10 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               className="mt-0.5 rounded border-slate-300 text-blue-700"
             />
             <span>
-              Tự động đọc PDF Bố cáo lấy/cập nhật SĐT & Email{' '}
-              <span className="text-slate-500">(DN Mới & DN Thay đổi)</span>
+              Tự động tải PDF mới nhất qua tìm MST công khai lấy/cập nhật SĐT & Email{' '}
+              <span className="text-slate-500">
+                (DN Mới &amp; Thay đổi · luôn cập nhật mới · tự dùng Vision AI nếu gặp ảnh scan)
+              </span>
             </span>
           </label>
 
@@ -1065,6 +1071,9 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
               {syncProgress.pdfContactsFound > 0 && (
                 <span className="text-indigo-700">
                   {syncProgress.pdfContactsFound} SĐT/Email từ PDF
+                  {syncProgress.pdfVisionOcrCount > 0
+                    ? ` (${syncProgress.pdfVisionOcrCount} Vision AI)`
+                    : ''}
                 </span>
               )}
               {syncProgress.errorCount > 0 && (
@@ -1250,7 +1259,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
           ) : (
             <div className="space-y-3">
               <div className="text-xs text-slate-600 leading-relaxed">
-                Kéo-thả hàng loạt tệp <span className="font-mono font-semibold text-slate-800">.pdf</span> bố cáo đăng ký mới hoặc bố cáo thay đổi nội dung tải từ cổng ĐKKD. Trình duyệt tự động tách <strong>MST, Tên DN, Số điện thoại, Email, Địa chỉ</strong> — ưu tiên lấy số mới nhất (&quot;sau khi thay đổi&quot;) và lưu trực tiếp liên hệ vào kho bảo mật.
+                Kéo-thả hàng loạt tệp <span className="font-mono font-semibold text-slate-800">.pdf</span> bố cáo đăng ký mới hoặc bố cáo thay đổi nội dung tải từ cổng ĐKKD. Hệ thống đọc trực tiếp lớp chữ và tự chuyển sang <strong>Vision AI OCR 3 tầng</strong> nếu gặp file ảnh scan — ưu tiên lấy số mới nhất (&quot;sau khi thay đổi&quot;) và lưu vào kho liên hệ bảo mật.
               </div>
 
               <input
@@ -1299,7 +1308,7 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                       Kéo thả nhiều file PDF Bố cáo vào đây hoặc bấm để chọn tệp
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Hỗ trợ cả Bố cáo Đăng ký mới và Bố cáo Thay đổi nội dung đăng ký doanh nghiệp
+                      Hỗ trợ cả Bố cáo Đăng ký mới, Thay đổi nội dung và file PDF ảnh scan (tự dùng Vision AI OCR)
                     </div>
                   </div>
                 )}
@@ -1756,6 +1765,18 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                               <span className="text-[11px] text-slate-400">Chưa có SĐT</span>
                             )}
                           </div>
+
+                          {r.pdfStatus === 'FETCHING' ? (
+                            <div className="inline-flex items-center gap-1 text-[10px] text-blue-700">
+                              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                              <span>Đang tải &amp; đọc PDF...</span>
+                            </div>
+                          ) : r.pdfStatus === 'EXTRACTED' &&
+                            (r.pdfUsedVisionAi || r.pdfSource === 'public-search') ? (
+                            <div className="text-[10px] text-slate-500 font-mono">
+                              {r.pdfUsedVisionAi ? 'PDF · Vision AI OCR' : 'PDF công khai ĐKKD'}
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="px-3 py-2.5 whitespace-normal break-words text-slate-700 leading-snug">
@@ -1871,12 +1892,12 @@ export const DkkdScannerPanel: React.FC<DkkdScannerPanelProps> = ({
                               </a>
                             )}
 
-                            {(r.detailUrl || r.pdfPostbackTarget || r.pdfInputName) && (
+                            {Boolean(r.mst) && (
                               <button
                                 type="button"
                                 disabled={singlePdfBusyId === r.id || isBusy}
                                 onClick={() => void readSinglePdf(r)}
-                                title="Đọc file PDF Bố cáo để trích SĐT & Email"
+                                title="Tự động tra MST công khai trên dichvuthongtin.dkkd.gov.vn để tải PDF mới nhất & trích SĐT/Email"
                                 className="px-2 py-1 text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                               >
                                 {singlePdfBusyId === r.id ? (

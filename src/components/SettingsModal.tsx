@@ -226,6 +226,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'Chưa cập nhật bản Worker mới'}
                       </strong>
                     </div>
+                    <div>
+                      Tải PDF công khai theo MST &amp; Vision AI OCR:{' '}
+                      <strong>
+                        {healthResult.supportsDkkdPublicPdfSearch && healthResult.supportsDkkdPdfOcr
+                          ? 'Sẵn sàng (dichvuthongtin.dkkd.gov.vn + Vision AI 3 tầng)'
+                          : 'Chưa cập nhật bản Worker mới'}
+                      </strong>
+                    </div>
                   </div>
                 ) : (
                   <p className="pl-5.5">{healthResult.error}</p>

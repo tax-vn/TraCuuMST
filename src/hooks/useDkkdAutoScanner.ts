@@ -128,6 +128,7 @@ const INITIAL_SYNC_PROGRESS: DkkdSyncProgress = {
   skippedCount: 0,
   riskAlertCount: 0,
   pdfContactsFound: 0,
+  pdfVisionOcrCount: 0,
   errorCount: 0,
   currentMst: '',
 };
@@ -448,7 +449,9 @@ export function useDkkdAutoScanner({
             void reloadLocalData();
             const contactNote =
               summary.pdfContactsFound > 0
-                ? ` · ${summary.pdfContactsFound} liên hệ PDF`
+                ? ` · ${summary.pdfContactsFound} liên hệ PDF${
+                    summary.pdfVisionOcrCount > 0 ? ` (${summary.pdfVisionOcrCount} Vision AI)` : ''
+                  }`
                 : '';
             const riskNote =
               summary.riskAlertCount > 0
@@ -960,14 +963,15 @@ export function useDkkdAutoScanner({
           const parts: string[] = [];
           if (res.foundPhone) parts.push('Số điện thoại');
           if (res.foundEmail) parts.push('Email');
+          const ocrTag = res.usedOcrFallback ? ' (Vision AI OCR)' : '';
           onNotify(
             'ok',
-            `Đã trích ${parts.join(' & ')} từ PDF cho MST ${record.mst} và lưu vào kho liên hệ bảo mật.`,
+            `Đã trích ${parts.join(' & ')} từ PDF${ocrTag} cho MST ${record.mst} và cập nhật kho liên hệ bảo mật.`,
           );
         } else {
           onNotify(
             'info',
-            `Đã đọc xong PDF của MST ${record.mst} nhưng không thấy trường SĐT hoặc Email dạng văn bản (có thể PDF dạng ảnh scan).`,
+            `Đã tải và đọc xong PDF của MST ${record.mst} (cả chữ trực tiếp & Vision AI) nhưng bố cáo không hiển thị SĐT hoặc Email doanh nghiệp.`,
           );
         }
       } finally {
@@ -986,6 +990,7 @@ export function useDkkdAutoScanner({
 
   return {
     canUseDkkd,
+    workerBaseUrl: resolveWorkerBaseUrl(settings).baseUrl,
     config,
     updateConfig,
     dkkdSessionCookie,

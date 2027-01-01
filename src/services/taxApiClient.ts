@@ -179,6 +179,8 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
       supportsLocalSession: Boolean(data.supportsLocalSession),
       supportsDkkdScan: Boolean(data.supportsDkkdScan),
       supportsDkkdPdf: Boolean(data.supportsDkkdPdf),
+      supportsDkkdPublicPdfSearch: Boolean(data.supportsDkkdPublicPdfSearch),
+      supportsDkkdPdfOcr: Boolean(data.supportsDkkdPdfOcr),
       supportsDkkdCronBuffer: Boolean(data.supportsDkkdCronBuffer),
       hasDkkdKv: Boolean(data.hasDkkdKv),
       dkkdBufferCount:

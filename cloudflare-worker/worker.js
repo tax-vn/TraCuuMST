@@ -20,12 +20,20 @@ const ESGOO_BASE = 'https://esgoo.net/api-mst';
 const DKKD_ORIGIN = 'https://bocaodientu.dkkd.gov.vn';
 const DKKD_ANNOUNCEMENTS_URL =
   'https://bocaodientu.dkkd.gov.vn/egazette/Forms/Egazette/DefaultAnnouncements.aspx';
+const DKKD_PUBLIC_PORTAL_URLS = [
+  'https://dichvuthongtin.dkkd.gov.vn/inf/default.aspx',
+  'https://dichvuthongtin.dkkd.gov.vn/inf/Public/Default.aspx',
+  'https://dichvuthongtin.dkkd.gov.vn/',
+];
 
 const GROQ_CHAT_COMPLETIONS_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const VISION_HTTP_TIMEOUT_MS = 12000;
 
 const CAPTCHA_PROMPT =
   'Read the exact 5 alphanumeric characters in this CAPTCHA image. Return ONLY the 5 lowercase letters or digits. No spaces, no punctuation, no explanation, no reasoning.';
+
+const PDF_CONTACT_OCR_PROMPT =
+  'You are reading a Vietnamese Business Registration Announcement (Bo cao dien tu DKKD) PDF page image. Extract the enterprise contact fields and return ONLY one valid JSON object with these exact keys: {"mst":"","tenDoanhNghiep":"","soDienThoai":"","email":"","diaChi":"","nguoiDaiDien":""}. Rules: (1) If the document shows both old and new info ("Sau khi thay doi" / "Noi dung thay doi"), ALWAYS extract the NEWEST phone number, email, address, and legal representative. (2) Ignore government hotlines (1800/1900) and government email domains (dkkd.gov.vn, mpi.gov.vn, gdt.gov.vn). (3) Use empty string "" if a field is missing or unreadable. Do NOT guess. Output ONLY raw JSON, no markdown, no explanation.';
 
 const DEFAULT_CF_AI_VISION_MODELS = [
   '@cf/google/gemma-4-26b-a4b-it',
@@ -116,6 +124,8 @@ export default {
           supportsLocalSession: true,
           supportsDkkdScan: true,
           supportsDkkdPdf: true,
+          supportsDkkdPublicPdfSearch: true,
+          supportsDkkdPdfOcr: true,
           supportsDkkdCronBuffer: true,
           hasDkkdKv,
           dkkdBufferCount,
@@ -167,11 +177,16 @@ export default {
       return handleDkkdCronRun(request, env, corsHeaders);
     }
 
+    // Route 10: Đọc PDF Bố cáo dạng ảnh scan bằng Vision AI 3 tầng (Workers AI -> Groq -> Gemini)
+    if (pathname === '/api/dkkd-pdf-ocr' && request.method === 'POST') {
+      return handleDkkdPdfOcr(request, env, corsHeaders);
+    }
+
     return jsonResponse(
       {
         ok: false,
         error:
-          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
+          'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
       },
       404,
       corsHeaders,
@@ -221,6 +236,7 @@ function buildCorsHeaders(request, env) {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Expose-Headers': 'X-Dkkd-Pdf-Source, Content-Disposition',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
@@ -2673,11 +2689,24 @@ const DKKD_TAB_CONFIG = {
   },
 };
 
-function dkkdHeaders(cookieHeader, isPost = false, sameOrigin = false) {
+function dkkdHeaders(
+  cookieHeader,
+  isPost = false,
+  sameOrigin = false,
+  targetUrl = DKKD_ANNOUNCEMENTS_URL,
+  refererUrl = '',
+) {
+  let originVal = DKKD_ORIGIN;
+  try {
+    originVal = new URL(targetUrl).origin;
+  } catch {
+    originVal = DKKD_ORIGIN;
+  }
+
   const headers = {
     'User-Agent': BROWSER_UA,
     Accept:
-      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+      'text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,image/avif,image/webp,image/apng,*/*;q=0.8',
     'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
     'Upgrade-Insecure-Requests': '1',
     'Sec-Fetch-Dest': 'document',
@@ -2688,15 +2717,15 @@ function dkkdHeaders(cookieHeader, isPost = false, sameOrigin = false) {
     'Sec-Ch-Ua-Mobile': '?0',
     'Sec-Ch-Ua-Platform': '"Windows"',
   };
-  if (isPost || sameOrigin) {
-    headers.Referer = DKKD_ANNOUNCEMENTS_URL;
+  if (isPost || sameOrigin || refererUrl) {
+    headers.Referer = refererUrl || targetUrl || DKKD_ANNOUNCEMENTS_URL;
   }
   if (cookieHeader) {
     headers.Cookie = cookieHeader;
   }
   if (isPost) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
-    headers.Origin = DKKD_ORIGIN;
+    headers.Origin = originVal;
   }
   return headers;
 }
@@ -2714,8 +2743,8 @@ function sanitizeCookieInput(raw) {
 }
 
 /**
- * Gửi request tới cổng ĐKKD có tự động giữ Cookie qua chuỗi 307 (BPC) -> 302 (fw_auth / TCS_VIBRIP3) -> 200 OK
- * và tự thử lại 1 lần nếu chạm giới hạn tần suất HTTP 429.
+ * Gửi request tới cổng ĐKKD có tự động giữ Cookie qua chuỗi 307 (BPC) -> 302 (fw_auth / TCS_VIBRIP3) -> 200 OK,
+ * khóa chặt mọi bước chuyển hướng trong phạm vi *.dkkd.gov.vn và tự thử lại 1 lần nếu chạm HTTP 429.
  */
 async function fetchDkkdWithCookies(targetUrl, options, initialCookie = '', timeoutMs = 12000) {
   let currentUrl = targetUrl;
@@ -2723,7 +2752,12 @@ async function fetchDkkdWithCookies(targetUrl, options, initialCookie = '', time
   let body = options.body;
   let cookieHeader = sanitizeCookieInput(initialCookie || '');
   let sameOrigin = Boolean(options.sameOrigin);
+  let refererUrl = options.referer || '';
   let rateRetryUsed = false;
+
+  if (!isAllowedDkkdUrl(currentUrl)) {
+    throw new Error('URL đích không thuộc tên miền chính thức dkkd.gov.vn.');
+  }
 
   for (let hop = 0; hop < 7; hop++) {
     const isPost = method === 'POST';
@@ -2731,7 +2765,7 @@ async function fetchDkkdWithCookies(targetUrl, options, initialCookie = '', time
       currentUrl,
       {
         method,
-        headers: dkkdHeaders(cookieHeader, isPost, sameOrigin),
+        headers: dkkdHeaders(cookieHeader, isPost, sameOrigin, currentUrl, refererUrl),
         ...(isPost && body !== undefined ? { body } : {}),
         redirect: 'manual',
       },
@@ -2757,11 +2791,17 @@ async function fetchDkkdWithCookies(targetUrl, options, initialCookie = '', time
 
     const location = res.headers.get('location');
     if (location && (status === 301 || status === 302 || status === 303 || status === 307 || status === 308)) {
+      let nextUrl = '';
       try {
-        currentUrl = new URL(location, currentUrl).toString();
+        nextUrl = new URL(location, currentUrl).toString();
       } catch {
         return { res, cookieHeader, finalUrl: currentUrl };
       }
+      if (!isAllowedDkkdUrl(nextUrl)) {
+        return { res, cookieHeader, finalUrl: currentUrl };
+      }
+      refererUrl = currentUrl;
+      currentUrl = nextUrl;
       sameOrigin = true;
       // 301/302/303 chuyển về GET theo chuẩn trình duyệt; 307/308 giữ nguyên method & body
       if (status === 301 || status === 302 || status === 303) {
@@ -3580,17 +3620,754 @@ function isAllowedDkkdUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
-    return u.hostname === 'bocaodientu.dkkd.gov.vn' || u.hostname.endsWith('.dkkd.gov.vn');
+    const host = u.hostname.toLowerCase();
+    return host === 'dkkd.gov.vn' || host.endsWith('.dkkd.gov.vn');
   } catch {
     return false;
   }
 }
 
 function isPdfBuffer(arrayBuffer, contentType) {
-  if ((contentType || '').toLowerCase().includes('application/pdf')) return true;
+  if (!arrayBuffer || arrayBuffer.byteLength < 64) return false;
   const bytes = new Uint8Array(arrayBuffer.slice(0, 8));
   // Header chuẩn %PDF-
-  return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  const hasPdfMagic =
+    bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+  if (hasPdfMagic) return true;
+  return (contentType || '').toLowerCase().includes('application/pdf') && arrayBuffer.byteLength > 512;
+}
+
+function buildPdfBinaryResponse(buf, sourceLabel, corsHeaders) {
+  return new Response(buf, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/pdf',
+      'Cache-Control': 'no-store',
+      'X-Dkkd-Pdf-Source': sourceLabel || 'direct',
+      ...corsHeaders,
+    },
+  });
+}
+
+/* ============================================================================
+ * LUỒNG TÌM KIẾM MST CÔNG KHAI TRÊN dichvuthongtin.dkkd.gov.vn -> TAB BỐ CÁO ĐIỆN TỬ -> PDF
+ * Hoạt động 100% ở phiên khách "public" KHÔNG cần đăng nhập VNeID/ĐKKD
+ * ========================================================================== */
+
+function buildAspNetPostBody(html, extraFields = {}) {
+  const fields = {
+    ...extractAspNetFormFields(html),
+    ...extractAspNetSelectDefaults(html),
+    ...extraFields,
+  };
+  const body = new URLSearchParams();
+  for (const [k, v] of Object.entries(fields)) {
+    body.set(k, String(v ?? ''));
+  }
+  return body;
+}
+
+function findPublicPortalSearchControls(html) {
+  const inputRegex = /<input\b([^>]*)>/gi;
+  let m;
+  const textCandidates = [];
+  const submitCandidates = [];
+
+  while ((m = inputRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const typeM = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+    const type = (typeM ? typeM[1] : 'text').toLowerCase();
+    const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (!nameM) continue;
+    const name = nameM[1];
+    const idM = /\bid\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const id = idM ? idM[1] : '';
+    const valM = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(attrs);
+    const value = valM ? valM[1] : '';
+    const placeholderM = /\bplaceholder\s*=\s*["']([^"']*)["']/i.exec(attrs);
+    const placeholder = placeholderM ? placeholderM[1] : '';
+    const clsM = /\bclass\s*=\s*["']([^"']*)["']/i.exec(attrs);
+    const cls = clsM ? clsM[1] : '';
+    const normMeta = removeVietnameseTones(`${name} ${id} ${placeholder} ${cls}`).toLowerCase();
+
+    if (type === 'text' || type === 'search') {
+      let score = 0;
+      if (/search|timkiem|keyword|header|ent|fldsearch|txtsearch/i.test(normMeta)) score += 35;
+      if (/header|top|master|searchbox/i.test(normMeta)) score += 20;
+      if (/doanh nghiep|ma so|mst|ten doanh nghiep/i.test(normMeta)) score += 25;
+      if (/order|don hang|tham chieu|receipt/i.test(normMeta)) score -= 35;
+      if (/captcha|password|user|email|phone|date|from|to/i.test(normMeta)) score -= 50;
+      textCandidates.push({ name, id, score });
+    } else if (type === 'submit' || type === 'button' || type === 'image') {
+      const normBtn = removeVietnameseTones(`${name} ${id} ${value} ${cls}`).toLowerCase();
+      let score = 0;
+      if (normBtn.includes('tim kiem') || normBtn.includes('search') || normBtn.includes('btnsearch')) {
+        score += 40;
+      }
+      if (/header|top|master|search/i.test(normBtn)) score += 20;
+      if (/login|dang nhap|cart|gio hang|order|don hang/i.test(normBtn)) score -= 50;
+      if (score > 0) {
+        submitCandidates.push({ kind: type === 'image' ? 'image' : 'submit', name, value, score });
+      }
+    }
+  }
+
+  // Tìm thêm nút <a> TÌM KIẾM >> dùng __doPostBack
+  const anchorRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  while ((m = anchorRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const text = removeVietnameseTones(cleanHtmlText(m[2])).toLowerCase();
+    const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+    if (!pbM) continue;
+    const norm = removeVietnameseTones(`${text} ${pbM[1]}`).toLowerCase();
+    let score = 0;
+    if (text.includes('tim kiem') || norm.includes('btnsearch') || norm.includes('lnksearch')) {
+      score += 45;
+    }
+    if (/header|top|master|search/i.test(norm)) score += 15;
+    if (/login|dang nhap|order|don hang/i.test(norm)) score -= 50;
+    if (score > 0) {
+      submitCandidates.push({
+        kind: 'postback',
+        eventTarget: pbM[1],
+        eventArgument: pbM[2] || '',
+        score,
+      });
+    }
+  }
+
+  textCandidates.sort((a, b) => b.score - a.score);
+  submitCandidates.sort((a, b) => b.score - a.score);
+
+  return {
+    inputName: textCandidates[0]?.name || '',
+    submit: submitCandidates[0] || null,
+  };
+}
+
+function findPublicPortalEnterpriseDetailControl(html, cleanMst, currentUrl) {
+  const mstDigits = cleanMst.replace(/\D/g, '');
+  const mstRegex = new RegExp(mstDigits.replace(/(\d{10})(\d{3})/, '$1\\s*-?\\s*$2'));
+
+  // 1. Tìm trong từng dòng <tr> / khối chứa đúng MST mục tiêu
+  const blockRegex = /<(?:tr|li|div)\b[^>]*>([\s\S]{10,2500}?)<\/(?:tr|li|div)>/gi;
+  const candidates = [];
+  let bm;
+  while ((bm = blockRegex.exec(html)) !== null) {
+    const blockHtml = bm[1];
+    if (!mstRegex.test(blockHtml)) continue;
+    const aRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let am;
+    while ((am = aRegex.exec(blockHtml)) !== null) {
+      const attrs = decodeHtmlEntities(am[1]);
+      const text = cleanHtmlText(am[2]);
+      const normText = removeVietnameseTones(text).toLowerCase();
+      if (/dang nhap|login|gio hang|dat hang/.test(normText)) continue;
+
+      const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+      if (pbM) {
+        let score = 40;
+        if (/ent|comp|name|detail|info|ctllist|gv|grid/i.test(pbM[1])) score += 25;
+        if (text.length >= 6) score += 10;
+        candidates.push({
+          kind: 'postback',
+          eventTarget: pbM[1],
+          eventArgument: pbM[2] || '',
+          score,
+        });
+        continue;
+      }
+
+      const hrefM = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (hrefM && hrefM[1] && !hrefM[1].startsWith('#') && !hrefM[1].startsWith('javascript:')) {
+        try {
+          const fullUrl = new URL(hrefM[1], currentUrl).toString();
+          if (!isAllowedDkkdUrl(fullUrl)) continue;
+          let score = 45;
+          if (/enterprise|info|detail|search|public|entid|id=/i.test(fullUrl)) score += 30;
+          if (/goLogin|login/i.test(fullUrl)) score -= 80;
+          candidates.push({ kind: 'link', url: fullUrl, score });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  // 2. Fallback: link trực tiếp chứa EnterpriseInfo / EntId trên toàn trang
+  if (candidates.length === 0) {
+    const aRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let am;
+    while ((am = aRegex.exec(html)) !== null) {
+      const attrs = decodeHtmlEntities(am[1]);
+      const hrefM = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (hrefM && hrefM[1] && !hrefM[1].startsWith('#') && !hrefM[1].startsWith('javascript:')) {
+        if (/EnterpriseInfo|EnterpriseDetail|EntId=|ent_id=|Public\/Default\.aspx\?/i.test(hrefM[1])) {
+          try {
+            const fullUrl = new URL(hrefM[1], currentUrl).toString();
+            if (isAllowedDkkdUrl(fullUrl) && !/goLogin|login/i.test(fullUrl)) {
+              candidates.push({ kind: 'link', url: fullUrl, score: 50 });
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0] || null;
+}
+
+function findPublicPortalBocaoTabControl(html, currentUrl) {
+  const candidates = [];
+
+  // 1. Thẻ <a> (VD: tab "BỐ CÁO ĐIỆN TỬ")
+  const aRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = aRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const label = removeVietnameseTones(cleanHtmlText(m[2])).toLowerCase();
+    if (!label.includes('bo cao dien tu') && !label.includes('bo cao')) continue;
+    // Bỏ qua menu điều hướng trên cùng sang trang danh sách chung DefaultAnnouncements.aspx
+    if (/DefaultAnnouncements\.aspx/i.test(attrs)) continue;
+
+    const isActive =
+      /\bclass\s*=\s*["'][^"']*(?:active|selected|current|tab-active)[^"']*["']/i.test(attrs);
+    const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+    if (pbM) {
+      candidates.push({
+        kind: 'postback',
+        eventTarget: pbM[1],
+        eventArgument: pbM[2] || '',
+        isActive,
+        score: label === 'bo cao dien tu' ? 100 : 70,
+      });
+      continue;
+    }
+
+    const hrefM = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (hrefM && hrefM[1] && !hrefM[1].startsWith('#') && !hrefM[1].startsWith('javascript:')) {
+      try {
+        const fullUrl = new URL(hrefM[1], currentUrl).toString();
+        if (isAllowedDkkdUrl(fullUrl) && !/DefaultAnnouncements\.aspx/i.test(fullUrl)) {
+          candidates.push({
+            kind: 'link',
+            url: fullUrl,
+            isActive,
+            score: label === 'bo cao dien tu' ? 95 : 65,
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // 2. Thẻ <input type="submit|button"> hoặc <li/div onclick="__doPostBack(...)">
+  const inputRegex = /<input\b([^>]*)>/gi;
+  while ((m = inputRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const typeM = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+    const type = (typeM ? typeM[1] : '').toLowerCase();
+    if (type !== 'submit' && type !== 'button') continue;
+    const valM = /\bvalue\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    const label = removeVietnameseTones(valM ? valM[1] : '').toLowerCase();
+    if (!label.includes('bo cao dien tu') && !label.includes('bo cao')) continue;
+
+    const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+    if (pbM) {
+      candidates.push({
+        kind: 'postback',
+        eventTarget: pbM[1],
+        eventArgument: pbM[2] || '',
+        isActive: false,
+        score: label === 'bo cao dien tu' ? 95 : 65,
+      });
+      continue;
+    }
+
+    const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (nameM) {
+      candidates.push({
+        kind: 'submit',
+        inputName: nameM[1],
+        inputValue: valM ? valM[1] : '',
+        isActive: false,
+        score: label === 'bo cao dien tu' ? 90 : 60,
+      });
+    }
+  }
+
+  const tagPbRegex = /<(?:li|div|span|button)\b([^>]*__doPostBack[^>]*)>([\s\S]{0,160}?)<\/(?:li|div|span|button)>/gi;
+  while ((m = tagPbRegex.exec(html)) !== null) {
+    const attrs = decodeHtmlEntities(m[1]);
+    const label = removeVietnameseTones(cleanHtmlText(m[2])).toLowerCase();
+    if (!label.includes('bo cao dien tu') && !label.includes('bo cao')) continue;
+    const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+    if (pbM) {
+      candidates.push({
+        kind: 'postback',
+        eventTarget: pbM[1],
+        eventArgument: pbM[2] || '',
+        isActive: /\bclass\s*=\s*["'][^"']*(?:active|selected|current)[^"']*["']/i.test(attrs),
+        score: label === 'bo cao dien tu' ? 90 : 60,
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0] || null;
+}
+
+function extractPublicPortalPdfTriggers(html, currentUrl, opts = {}) {
+  const { cleanMst = '', tab = '', loaiThongBao = '', thoiGian = '' } = opts;
+  const targetNoticeNorm = removeVietnameseTones(
+    loaiThongBao || DKKD_TAB_CONFIG[tab]?.defaultNotice || '',
+  )
+    .toLowerCase()
+    .trim();
+  const targetDateMatch = String(thoiGian || '').match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b/);
+  const targetDate = targetDateMatch ? targetDateMatch[0] : '';
+  const mstDigits = cleanMst.replace(/\D/g, '');
+
+  const triggers = [];
+  const seenSig = new Set();
+
+  const pushTrigger = (trig, rowMeta, rowIndex) => {
+    const sig =
+      trig.kind === 'link'
+        ? `link:${trig.url}`
+        : trig.kind === 'postback'
+          ? `pb:${trig.eventTarget}|${trig.eventArgument}`
+          : `in:${trig.inputName}`;
+    if (seenSig.has(sig)) return;
+    seenSig.add(sig);
+
+    let score = Math.max(0, 40 - rowIndex * 4); // Ưu tiên dòng mới nhất ở trên cùng
+    if (trig.looksLikePdf) score += 45;
+    if (mstDigits && rowMeta.normText.includes(mstDigits)) score += 20;
+    if (targetDate && rowMeta.rawText.includes(targetDate)) score += 25;
+    if (targetNoticeNorm && rowMeta.normText.includes(targetNoticeNorm)) score += 18;
+    // Ưu tiên nhóm Thay đổi / Đăng ký mới (luôn chứa SĐT & Email đầy đủ nhất)
+    if (rowMeta.normText.includes('thay doi') || rowMeta.normText.includes('dang ky moi')) {
+      score += 10;
+    }
+
+    triggers.push({ ...trig, score, rowIndex });
+  };
+
+  const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let trMatch;
+  let rowIndex = 0;
+
+  while ((trMatch = trRegex.exec(html)) !== null) {
+    const rowHtml = trMatch[1];
+    if (/<th[\s>]/i.test(rowHtml)) continue;
+    const rowText = cleanHtmlText(rowHtml);
+    const normRowText = removeVietnameseTones(rowText).toLowerCase();
+
+    const looksLikeAnnouncementRow =
+      /\b\d{1,2}\/\d{1,2}\/\d{4}\b/.test(rowText) ||
+      /pdf|bo cao|dang ky moi|thay doi|giai the|vi pham|ma so dn/.test(normRowText) ||
+      (mstDigits && rowText.replace(/\D/g, '').includes(mstDigits));
+    if (!looksLikeAnnouncementRow) continue;
+
+    const rowMeta = { rawText: rowText, normText: normRowText };
+    let foundInRow = false;
+
+    // 1. <input type="image|submit|button"> (rất phổ biến cho icon PDF đỏ trên ASP.NET WebForms)
+    const inputRegex = /<input\b([^>]*)>/gi;
+    let im;
+    while ((im = inputRegex.exec(rowHtml)) !== null) {
+      const attrs = decodeHtmlEntities(im[1]);
+      const typeM = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(attrs);
+      const type = (typeM ? typeM[1] : '').toLowerCase();
+      if (type !== 'image' && type !== 'submit' && type !== 'button') continue;
+      const nameM = /\bname\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (!nameM) continue;
+      const valM = /\bvalue\s*=\s*["']([^"']*)["']/i.exec(attrs);
+      const looksLikePdf = /pdf|download|view|export|print|gazette|ann|file|btnpdf|imgpdf/i.test(attrs);
+      pushTrigger(
+        {
+          kind: type === 'image' ? 'image_input' : 'submit_input',
+          inputName: nameM[1],
+          inputValue: valM ? valM[1] : '',
+          looksLikePdf,
+        },
+        rowMeta,
+        rowIndex,
+      );
+      foundInRow = true;
+    }
+
+    // 2. <a ...> chứa __doPostBack hoặc href tải PDF hoặc onclick window.open(...)
+    const aRegex = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let am;
+    while ((am = aRegex.exec(rowHtml)) !== null) {
+      const attrs = decodeHtmlEntities(am[1]);
+      const inner = am[2] || '';
+      const combined = `${attrs} ${inner}`;
+      const looksLikePdf = /pdf|download|getfile|viewpdf|export|gazette|ann|xem|tai/i.test(combined);
+      if (/goLogin|login|dat hang|order|cart/i.test(combined)) continue;
+
+      const pbM = /__doPostBack\s*\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]\s*\)/i.exec(attrs);
+      if (pbM) {
+        pushTrigger(
+          {
+            kind: 'postback',
+            eventTarget: pbM[1],
+            eventArgument: pbM[2] || '',
+            looksLikePdf,
+          },
+          rowMeta,
+          rowIndex,
+        );
+        foundInRow = true;
+        continue;
+      }
+
+      const openM = /window\.open\s*\(\s*['"]([^'"]+)['"]/i.exec(attrs);
+      if (openM && openM[1]) {
+        try {
+          const fullUrl = new URL(openM[1], currentUrl).toString();
+          if (isAllowedDkkdUrl(fullUrl)) {
+            pushTrigger({ kind: 'link', url: fullUrl, looksLikePdf: true }, rowMeta, rowIndex);
+            foundInRow = true;
+            continue;
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const hrefM = /\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (hrefM && hrefM[1] && !hrefM[1].startsWith('#') && !hrefM[1].startsWith('javascript:')) {
+        try {
+          const fullUrl = new URL(hrefM[1], currentUrl).toString();
+          if (isAllowedDkkdUrl(fullUrl) && (looksLikePdf || /pdf|file|download|gazette|ann/i.test(fullUrl))) {
+            pushTrigger({ kind: 'link', url: fullUrl, looksLikePdf }, rowMeta, rowIndex);
+            foundInRow = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (foundInRow) rowIndex += 1;
+  }
+
+  triggers.sort((a, b) => b.score - a.score);
+  return triggers;
+}
+
+function extractEmbeddedPdfUrlFromHtml(html, baseUrl) {
+  const patterns = [
+    /(?:src|href|data)\s*=\s*["']([^"']*(?:\.pdf|Download|GetFile|ViewPdf|ExportPdf|GetPdf)[^"']*)["']/i,
+    /window\.open\s*\(\s*["']([^"']*(?:\.pdf|Download|GetFile|ViewPdf|ExportPdf|GetPdf)[^"']*)["']/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(html);
+    if (!m || !m[1]) continue;
+    try {
+      const candidate = new URL(decodeHtmlEntities(m[1]), baseUrl).toString();
+      if (isAllowedDkkdUrl(candidate) && !/goLogin|login/i.test(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+async function executePublicPortalPdfTrigger(trigger, session) {
+  let step;
+  if (trigger.kind === 'link') {
+    step = await fetchDkkdWithCookies(
+      trigger.url,
+      { method: 'GET', sameOrigin: true, referer: session.currentUrl },
+      session.cookieHeader,
+      12000,
+    );
+  } else if (trigger.kind === 'postback') {
+    const body = buildAspNetPostBody(session.html, {
+      __EVENTTARGET: trigger.eventTarget,
+      __EVENTARGUMENT: trigger.eventArgument || '',
+    });
+    step = await fetchDkkdWithCookies(
+      session.actionUrl,
+      { method: 'POST', body: body.toString(), sameOrigin: true, referer: session.currentUrl },
+      session.cookieHeader,
+      12000,
+    );
+  } else if (trigger.kind === 'image_input') {
+    const body = buildAspNetPostBody(session.html, {
+      __EVENTTARGET: '',
+      __EVENTARGUMENT: '',
+      [`${trigger.inputName}.x`]: '8',
+      [`${trigger.inputName}.y`]: '8',
+    });
+    step = await fetchDkkdWithCookies(
+      session.actionUrl,
+      { method: 'POST', body: body.toString(), sameOrigin: true, referer: session.currentUrl },
+      session.cookieHeader,
+      12000,
+    );
+  } else {
+    const body = buildAspNetPostBody(session.html, {
+      __EVENTTARGET: '',
+      __EVENTARGUMENT: '',
+      [trigger.inputName]: trigger.inputValue || '',
+    });
+    step = await fetchDkkdWithCookies(
+      session.actionUrl,
+      { method: 'POST', body: body.toString(), sameOrigin: true, referer: session.currentUrl },
+      session.cookieHeader,
+      12000,
+    );
+  }
+
+  const ct = step.res.headers.get('content-type') || '';
+  const buf = await step.res.arrayBuffer();
+  if (step.res.ok && isPdfBuffer(buf, ct)) {
+    return { ok: true, buffer: buf };
+  }
+
+  if (step.res.ok && ct.includes('text/html')) {
+    const respHtml = new TextDecoder().decode(buf);
+    const embeddedUrl = extractEmbeddedPdfUrlFromHtml(respHtml, step.finalUrl || session.currentUrl);
+    if (embeddedUrl) {
+      const subStep = await fetchDkkdWithCookies(
+        embeddedUrl,
+        { method: 'GET', sameOrigin: true, referer: step.finalUrl || session.currentUrl },
+        step.cookieHeader,
+        12000,
+      );
+      const subBuf = await subStep.res.arrayBuffer();
+      if (subStep.res.ok && isPdfBuffer(subBuf, subStep.res.headers.get('content-type') || '')) {
+        return { ok: true, buffer: subBuf };
+      }
+    }
+    if (isDkkdLoginPromptHtml(respHtml)) {
+      return { ok: false, loginRequired: true };
+    }
+  }
+
+  return { ok: false, loginRequired: false };
+}
+
+/**
+ * Tự động hóa luồng công khai 0 cần đăng nhập trên dichvuthongtin.dkkd.gov.vn:
+ * 1) Mở phiên khách public -> 2) Tìm chính xác MST ở ô Tìm doanh nghiệp ->
+ * 3) Mở hồ sơ Thông tin cơ bản -> 4) Chuyển tab BỐ CÁO ĐIỆN TỬ -> 5) Tải PDF mới nhất.
+ */
+async function fetchDkkdPdfViaPublicPortalSearch(cleanMst, opts = {}) {
+  const { tab = '', loaiThongBao = '', thoiGian = '', dkkdCookie = '' } = opts;
+
+  // Bước 1: Mở phiên khách công khai tại dichvuthongtin.dkkd.gov.vn
+  let html = '';
+  let cookieHeader = sanitizeCookieInput(dkkdCookie || '');
+  let currentUrl = '';
+  let lastFailReason = 'Không thể mở cổng dichvuthongtin.dkkd.gov.vn.';
+
+  for (const entryUrl of DKKD_PUBLIC_PORTAL_URLS) {
+    try {
+      const initStep = await fetchDkkdWithCookies(
+        entryUrl,
+        { method: 'GET', sameOrigin: false },
+        cookieHeader,
+        10000,
+      );
+      const text = await initStep.res.text();
+      if (initStep.res.ok && !isDkkdBlockedHtml(initStep.res.status, text)) {
+        html = text;
+        cookieHeader = initStep.cookieHeader;
+        currentUrl = initStep.finalUrl || entryUrl;
+        break;
+      }
+      lastFailReason = `Cổng dichvuthongtin.dkkd.gov.vn phản hồi HTTP ${initStep.res.status}.`;
+    } catch (err) {
+      lastFailReason =
+        err?.name === 'AbortError'
+          ? 'Quá thời gian kết nối tới dichvuthongtin.dkkd.gov.vn.'
+          : 'Lỗi kết nối tới dichvuthongtin.dkkd.gov.vn.';
+    }
+  }
+
+  if (!html) {
+    return { ok: false, code: 'PUBLIC_PORTAL_UNAVAILABLE', error: lastFailReason };
+  }
+
+  // Bước 2: Tìm ô "Tìm doanh nghiệp" và gửi truy vấn MST
+  const searchControls = findPublicPortalSearchControls(html);
+  if (!searchControls.inputName) {
+    return {
+      ok: false,
+      code: 'PUBLIC_SEARCH_FORM_MISSING',
+      error: 'Không tìm thấy ô tìm kiếm doanh nghiệp công khai trên dichvuthongtin.dkkd.gov.vn.',
+    };
+  }
+
+  const searchActionUrl = extractFormActionUrl(html, currentUrl);
+  const searchExtra = { [searchControls.inputName]: cleanMst };
+  if (searchControls.submit?.kind === 'postback') {
+    searchExtra.__EVENTTARGET = searchControls.submit.eventTarget;
+    searchExtra.__EVENTARGUMENT = searchControls.submit.eventArgument || '';
+  } else if (searchControls.submit?.kind === 'image') {
+    searchExtra.__EVENTTARGET = '';
+    searchExtra.__EVENTARGUMENT = '';
+    searchExtra[`${searchControls.submit.name}.x`] = '8';
+    searchExtra[`${searchControls.submit.name}.y`] = '8';
+  } else if (searchControls.submit?.kind === 'submit') {
+    searchExtra.__EVENTTARGET = '';
+    searchExtra.__EVENTARGUMENT = '';
+    searchExtra[searchControls.submit.name] = searchControls.submit.value || '';
+  } else {
+    searchExtra.__EVENTTARGET = searchControls.inputName;
+    searchExtra.__EVENTARGUMENT = '';
+  }
+
+  const searchStep = await fetchDkkdWithCookies(
+    searchActionUrl,
+    {
+      method: 'POST',
+      body: buildAspNetPostBody(html, searchExtra).toString(),
+      sameOrigin: true,
+      referer: currentUrl,
+    },
+    cookieHeader,
+    11000,
+  );
+  cookieHeader = searchStep.cookieHeader;
+  html = await searchStep.res.text();
+  currentUrl = searchStep.finalUrl || searchActionUrl;
+
+  if (isDkkdBlockedHtml(searchStep.res.status, html)) {
+    return {
+      ok: false,
+      code: 'DKKD_BLOCKED',
+      error: `Cổng dichvuthongtin.dkkd.gov.vn tạm chặn tìm kiếm MST ${cleanMst} (HTTP ${searchStep.res.status}).`,
+    };
+  }
+
+  // Bước 3: Nếu kết quả trả về là danh sách doanh nghiệp (chưa mở thẳng trang Thông tin cơ bản có tab Bố cáo điện tử) -> bấm mở hồ sơ khớp MST
+  let bocaoTab = findPublicPortalBocaoTabControl(html, currentUrl);
+  if (!bocaoTab) {
+    const detailCtrl = findPublicPortalEnterpriseDetailControl(html, cleanMst, currentUrl);
+    if (detailCtrl) {
+      let detailStep;
+      if (detailCtrl.kind === 'link') {
+        detailStep = await fetchDkkdWithCookies(
+          detailCtrl.url,
+          { method: 'GET', sameOrigin: true, referer: currentUrl },
+          cookieHeader,
+          11000,
+        );
+      } else {
+        const detailAction = extractFormActionUrl(html, currentUrl);
+        const body = buildAspNetPostBody(html, {
+          __EVENTTARGET: detailCtrl.eventTarget,
+          __EVENTARGUMENT: detailCtrl.eventArgument || '',
+        });
+        detailStep = await fetchDkkdWithCookies(
+          detailAction,
+          { method: 'POST', body: body.toString(), sameOrigin: true, referer: currentUrl },
+          cookieHeader,
+          11000,
+        );
+      }
+      cookieHeader = detailStep.cookieHeader;
+      const detailHtml = await detailStep.res.text();
+      if (detailStep.res.ok && !isDkkdBlockedHtml(detailStep.res.status, detailHtml)) {
+        html = detailHtml;
+        currentUrl = detailStep.finalUrl || currentUrl;
+        bocaoTab = findPublicPortalBocaoTabControl(html, currentUrl);
+      }
+    }
+  }
+
+  // Bước 4: Chuyển sang tab "BỐ CÁO ĐIỆN TỬ"
+  if (bocaoTab && !bocaoTab.isActive) {
+    let tabStep;
+    if (bocaoTab.kind === 'link') {
+      tabStep = await fetchDkkdWithCookies(
+        bocaoTab.url,
+        { method: 'GET', sameOrigin: true, referer: currentUrl },
+        cookieHeader,
+        11000,
+      );
+    } else if (bocaoTab.kind === 'postback') {
+      const tabAction = extractFormActionUrl(html, currentUrl);
+      const body = buildAspNetPostBody(html, {
+        __EVENTTARGET: bocaoTab.eventTarget,
+        __EVENTARGUMENT: bocaoTab.eventArgument || '',
+      });
+      tabStep = await fetchDkkdWithCookies(
+        tabAction,
+        { method: 'POST', body: body.toString(), sameOrigin: true, referer: currentUrl },
+        cookieHeader,
+        11000,
+      );
+    } else {
+      const tabAction = extractFormActionUrl(html, currentUrl);
+      const body = buildAspNetPostBody(html, {
+        __EVENTTARGET: '',
+        __EVENTARGUMENT: '',
+        [bocaoTab.inputName]: bocaoTab.inputValue || '',
+      });
+      tabStep = await fetchDkkdWithCookies(
+        tabAction,
+        { method: 'POST', body: body.toString(), sameOrigin: true, referer: currentUrl },
+        cookieHeader,
+        11000,
+      );
+    }
+    cookieHeader = tabStep.cookieHeader;
+    const tabHtml = await tabStep.res.text();
+    if (tabStep.res.ok && !isDkkdBlockedHtml(tabStep.res.status, tabHtml)) {
+      html = tabHtml;
+      currentUrl = tabStep.finalUrl || currentUrl;
+    }
+  }
+
+  // Bước 5: Tìm nút PDF trên dòng bố cáo mới nhất / khớp loại và tải file nhị phân %PDF-
+  const triggers = extractPublicPortalPdfTriggers(html, currentUrl, {
+    cleanMst,
+    tab,
+    loaiThongBao,
+    thoiGian,
+  });
+
+  if (triggers.length === 0) {
+    return {
+      ok: false,
+      code: 'PDF_NOT_FOUND',
+      error: `Không tìm thấy file PDF công khai ở tab Bố cáo điện tử cho MST ${cleanMst}.`,
+    };
+  }
+
+  const session = {
+    html,
+    cookieHeader,
+    currentUrl,
+    actionUrl: extractFormActionUrl(html, currentUrl),
+  };
+
+  for (const trigger of triggers.slice(0, 2)) {
+    const attempt = await executePublicPortalPdfTrigger(trigger, session);
+    if (attempt.ok && attempt.buffer) {
+      return { ok: true, buffer: attempt.buffer, source: 'public-search' };
+    }
+  }
+
+  return {
+    ok: false,
+    code: 'PDF_NOT_FOUND',
+    error: `Đã mở hồ sơ công khai MST ${cleanMst} nhưng cổng ĐKKD không trả về tệp PDF hợp lệ.`,
+  };
 }
 
 async function handleDkkdPdf(request, url, env, corsHeaders) {
@@ -3602,6 +4379,11 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
       bodyPayload = {};
     }
   }
+
+  const rawMst = String(bodyPayload.mst ?? url.searchParams.get('mst') ?? '').trim();
+  const cleanMst = normalizeMstInput(rawMst);
+  const mstDigits = cleanMst.replace(/\D/g, '');
+  const hasValidMst = mstDigits.length === 10 || mstDigits.length === 13;
 
   const detailUrl = String(bodyPayload.detailUrl ?? url.searchParams.get('detailUrl') ?? '').trim();
   const rawTab = String(bodyPayload.tab ?? url.searchParams.get('tab') ?? 'DANG_KY_MOI')
@@ -3619,20 +4401,53 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
   const inputName = String(
     bodyPayload.inputName ?? url.searchParams.get('inputName') ?? '',
   ).trim();
+  const loaiThongBao = String(
+    bodyPayload.loaiThongBao ?? url.searchParams.get('loaiThongBao') ?? '',
+  ).trim();
+  const thoiGian = String(
+    bodyPayload.thoiGian ?? url.searchParams.get('thoiGian') ?? '',
+  ).trim();
   const dkkdCookie = sanitizeCookieInput(
     bodyPayload.dkkdCookie || env?.DKKD_SESSION_COOKIE || '',
   );
 
-  if (!detailUrl && !postbackTarget && !inputName) {
+  if (!hasValidMst && !detailUrl && !postbackTarget && !inputName) {
     return jsonResponse(
-      { ok: false, code: 'PDF_NOT_FOUND', error: 'Thiếu đường dẫn hoặc mã postback tải file PDF Bố cáo.' },
+      { ok: false, code: 'PDF_NOT_FOUND', error: 'Thiếu Mã số thuế hoặc đường dẫn tải file PDF Bố cáo.' },
       400,
       corsHeaders,
     );
   }
 
+  let publicSearchError = '';
+  let publicSearchTried = false;
+
+  const tryPublicPortalSearch = async () => {
+    if (!hasValidMst || publicSearchTried) return null;
+    publicSearchTried = true;
+    const pubRes = await fetchDkkdPdfViaPublicPortalSearch(cleanMst, {
+      tab,
+      loaiThongBao,
+      thoiGian,
+      dkkdCookie,
+    });
+    if (pubRes.ok && pubRes.buffer) {
+      return buildPdfBinaryResponse(pubRes.buffer, 'public-search', corsHeaders);
+    }
+    publicSearchError = pubRes.error || '';
+    return null;
+  };
+
   try {
-    // Trường hợp 1: Có đường dẫn trực tiếp (kiểm tra chặt chỉ cho phép domain dkkd.gov.vn chống SSRF)
+    // Ưu tiên 1 (Khi không có Cookie đăng nhập ĐKKD): đi thẳng luồng Tìm kiếm MST công khai trên dichvuthongtin.dkkd.gov.vn
+    // để tránh mất thời gian vào đường dẫn danh sách bị chặn đăng nhập (goLogin=1)
+    const isDirectPdfFileUrl = Boolean(detailUrl && /\.pdf(?:$|\?)/i.test(detailUrl));
+    if (!dkkdCookie && hasValidMst && !isDirectPdfFileUrl) {
+      const pubResponse = await tryPublicPortalSearch();
+      if (pubResponse) return pubResponse;
+    }
+
+    // Trường hợp 2: Có đường dẫn trực tiếp (kiểm tra chặt chỉ cho phép domain dkkd.gov.vn chống SSRF)
     if (detailUrl) {
       if (!isAllowedDkkdUrl(detailUrl)) {
         return jsonResponse(
@@ -3653,110 +4468,86 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
       const buf = await directRes.arrayBuffer();
 
       if (directRes.ok && isPdfBuffer(buf, ct)) {
-        return new Response(buf, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Cache-Control': 'no-store',
-            ...corsHeaders,
-          },
-        });
+        return buildPdfBinaryResponse(buf, 'direct', corsHeaders);
       }
 
       // Nếu trả về trang HTML chứa iframe/link PDF -> thử tải tiếp link PDF bên trong
       if (directRes.ok && ct.includes('text/html')) {
         const html = new TextDecoder().decode(buf);
-        const embeddedMatch =
-          /(?:src|href)\s*=\s*["']([^"']*(?:\.pdf|Download|GetFile|ViewPdf)[^"']*)["']/i.exec(
-            html,
+        const pdfCandidate = extractEmbeddedPdfUrlFromHtml(html, directStep.finalUrl || detailUrl);
+        if (pdfCandidate) {
+          const subStep = await fetchDkkdWithCookies(
+            pdfCandidate,
+            { method: 'GET', sameOrigin: true, referer: directStep.finalUrl || detailUrl },
+            directStep.cookieHeader,
+            12000,
           );
-        if (embeddedMatch) {
-          const pdfCandidate = new URL(decodeHtmlEntities(embeddedMatch[1]), detailUrl).toString();
-          if (isAllowedDkkdUrl(pdfCandidate)) {
-            const subStep = await fetchDkkdWithCookies(
-              pdfCandidate,
-              { method: 'GET', sameOrigin: true },
-              directStep.cookieHeader,
-              12000,
-            );
-            const subBuf = await subStep.res.arrayBuffer();
-            if (subStep.res.ok && isPdfBuffer(subBuf, subStep.res.headers.get('content-type') || '')) {
-              return new Response(subBuf, {
-                status: 200,
-                headers: {
-                  'Content-Type': 'application/pdf',
-                  'Cache-Control': 'no-store',
-                  ...corsHeaders,
-                },
-              });
-            }
+          const subBuf = await subStep.res.arrayBuffer();
+          if (subStep.res.ok && isPdfBuffer(subBuf, subStep.res.headers.get('content-type') || '')) {
+            return buildPdfBinaryResponse(subBuf, 'direct', corsHeaders);
           }
         }
       }
     }
 
-    // Trường hợp 2: Nút "Xem" trên DefaultAnnouncements.aspx dùng ASP.NET WebForms PostBack / ImageButton
+    // Trường hợp 3: Nút "Xem" trên DefaultAnnouncements.aspx dùng ASP.NET WebForms PostBack / ImageButton
     if (postbackTarget || inputName) {
       const state = await openDkkdPageState(tab, page, dkkdCookie);
-      if (!state.ok) {
-        return jsonResponse(
-          { ok: false, code: 'PDF_BLOCKED', error: state.error },
-          502,
-          corsHeaders,
+      if (state.ok) {
+        const fields = extractAspNetFormFields(state.html);
+        const body = new URLSearchParams();
+        for (const [k, v] of Object.entries(fields)) {
+          body.set(k, v);
+        }
+        if (postbackTarget) {
+          body.set('__EVENTTARGET', postbackTarget);
+          body.set('__EVENTARGUMENT', postbackArg);
+        } else {
+          body.set('__EVENTTARGET', '');
+          body.set('__EVENTARGUMENT', '');
+          body.set(`${inputName}.x`, '8');
+          body.set(`${inputName}.y`, '8');
+        }
+
+        const pdfStep = await fetchDkkdWithCookies(
+          state.currentUrl,
+          { method: 'POST', body: body.toString(), sameOrigin: true, referer: state.currentUrl },
+          state.cookieHeader,
+          12000,
         );
-      }
+        const pdfRes = pdfStep.res;
+        const ct = pdfRes.headers.get('content-type') || '';
+        const buf = await pdfRes.arrayBuffer();
+        if (pdfRes.ok && isPdfBuffer(buf, ct)) {
+          return buildPdfBinaryResponse(buf, 'postback', corsHeaders);
+        }
 
-      const fields = extractAspNetFormFields(state.html);
-      const body = new URLSearchParams();
-      for (const [k, v] of Object.entries(fields)) {
-        body.set(k, v);
-      }
-      if (postbackTarget) {
-        body.set('__EVENTTARGET', postbackTarget);
-        body.set('__EVENTARGUMENT', postbackArg);
-      } else {
-        body.set('__EVENTTARGET', '');
-        body.set('__EVENTARGUMENT', '');
-        body.set(`${inputName}.x`, '8');
-        body.set(`${inputName}.y`, '8');
-      }
-
-      const pdfStep = await fetchDkkdWithCookies(
-        state.currentUrl,
-        { method: 'POST', body: body.toString(), sameOrigin: true },
-        state.cookieHeader,
-        12000,
-      );
-      const pdfRes = pdfStep.res;
-      const ct = pdfRes.headers.get('content-type') || '';
-      const buf = await pdfRes.arrayBuffer();
-      if (pdfRes.ok && isPdfBuffer(buf, ct)) {
-        return new Response(buf, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/pdf',
-            'Cache-Control': 'no-store',
-            ...corsHeaders,
-          },
-        });
-      }
-
-      // Kiểm tra xem cổng ĐKKD có yêu cầu đăng nhập tài khoản để mở PDF nút Xem hay không
-      if (ct.includes('text/html')) {
-        const respHtml = new TextDecoder().decode(buf);
-        if (/goLogin=1|đăng nhập tài khoản/i.test(respHtml)) {
-          return jsonResponse(
-            {
-              ok: false,
-              code: 'PDF_LOGIN_REQUIRED',
-              error:
-                'Cổng ĐKKD yêu cầu đăng nhập tài khoản VNeID/ĐKKD để mở file PDF từ nút Xem. Hãy tải file PDF từ trình duyệt đã đăng nhập rồi kéo-thả vào mục "Kéo-thả hàng loạt file PDF Bố cáo" (Dự phòng) để trích SĐT & Email tự động.',
-            },
-            401,
-            corsHeaders,
-          );
+        // Nếu bị chặn đăng nhập -> dự phòng ngay sang luồng Tìm kiếm MST công khai
+        if (ct.includes('text/html')) {
+          const respHtml = new TextDecoder().decode(buf);
+          if (/goLogin=1|đăng nhập tài khoản/i.test(respHtml)) {
+            const pubResponse = await tryPublicPortalSearch();
+            if (pubResponse) return pubResponse;
+            return jsonResponse(
+              {
+                ok: false,
+                code: 'PDF_LOGIN_REQUIRED',
+                error:
+                  publicSearchError ||
+                  'Cổng ĐKKD yêu cầu đăng nhập ở trang danh sách và hiện chưa tải được PDF công khai theo MST. Bạn có thể tải PDF về máy rồi kéo-thả vào mục Quét PDF hàng loạt.',
+              },
+              401,
+              corsHeaders,
+            );
+          }
         }
       }
+    }
+
+    // Dự phòng cuối: nếu vẫn chưa thử luồng tìm kiếm MST công khai -> thử ngay
+    if (hasValidMst && !publicSearchTried) {
+      const pubResponse = await tryPublicPortalSearch();
+      if (pubResponse) return pubResponse;
     }
 
     return jsonResponse(
@@ -3764,7 +4555,8 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
         ok: false,
         code: 'PDF_NOT_FOUND',
         error:
-          'Không thể tải trực tiếp file PDF Bố cáo từ cổng ĐKKD (có thể cổng yêu cầu phiên trình duyệt hoặc mã xác nhận). Bạn có thể tải PDF về máy rồi kéo-thả vào mục Quét PDF hàng loạt.',
+          publicSearchError ||
+          'Không thể tải trực tiếp file PDF Bố cáo từ cổng ĐKKD (có thể doanh nghiệp chưa phát hành PDF công khai hoặc cổng đang giới hạn tốc độ). Bạn vẫn có thể kéo-thả file PDF vào mục Dự phòng.',
       },
       404,
       corsHeaders,
@@ -3777,12 +4569,365 @@ async function handleDkkdPdf(request, url, env, corsHeaders) {
         code: isTimeout ? 'PDF_TIMEOUT' : 'PDF_BLOCKED',
         error: isTimeout
           ? 'Quá thời gian tải file PDF Bố cáo từ cổng ĐKKD.'
-          : 'Không thể tải file PDF Bố cáo do cổng ĐKKD tạm chặn truy cập tự động.',
+          : 'Không thể tải file PDF Bố cáo do cổng ĐKKD tạm gián đoạn kết nối.',
       },
       isTimeout ? 504 : 502,
       corsHeaders,
     );
   }
+}
+
+/* ============================================================================
+ * ĐỌC PDF BỐ CÁO DẠNG ẢNH SCAN BẰNG VISION AI 3 TẦNG (/api/dkkd-pdf-ocr)
+ * Tầng 1: Cloudflare Workers AI (0đ) -> Tầng 2: Groq Vision (0đ) -> Tầng 3: Gemini Vision
+ * ========================================================================== */
+
+const PDF_OCR_IGNORED_DOMAINS = [
+  'dkkd.gov.vn',
+  'mpi.gov.vn',
+  'dangkykinhdoanh.gov.vn',
+  'gdt.gov.vn',
+  'mof.gov.vn',
+];
+
+function sanitizeOcrImageItem(rawItem) {
+  if (typeof rawItem !== 'string') return null;
+  const trimmed = rawItem.trim();
+  if (!trimmed || trimmed.length > 2400000) return null;
+
+  let mimeType = 'image/jpeg';
+  let base64 = trimmed;
+  const dataUriMatch = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+  if (dataUriMatch) {
+    mimeType = dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1].toLowerCase();
+    base64 = dataUriMatch[2].replace(/\s+/g, '');
+  } else if (/^[A-Za-z0-9+/=\s]+$/.test(trimmed)) {
+    base64 = trimmed.replace(/\s+/g, '');
+  } else {
+    return null;
+  }
+
+  if (base64.length < 100 || base64.length > 2400000) return null;
+  return {
+    mimeType,
+    base64,
+    dataUri: `data:${mimeType};base64,${base64}`,
+  };
+}
+
+function cleanOcrTextValue(val, maxLen = 240) {
+  const s = String(val ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  if (/^(null|undefined|none|n\/a|không có|khong co|-|--)$/i.test(s)) return '';
+  return s.slice(0, maxLen);
+}
+
+function parseVisionPdfOcrJson(rawText) {
+  if (!rawText) return null;
+  let text = String(rawText)
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
+    .replace(/<think>[\s\S]*$/gi, ' ')
+    .replace(/```(?:json)?\r?\n?/gi, ' ')
+    .replace(/```/g, ' ')
+    .trim();
+
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace === -1 || lastBrace <= firstBrace) return null;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text.slice(firstBrace, lastBrace + 1));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+
+  const rawMst = cleanOcrTextValue(parsed.mst || parsed.msdn || parsed.taxCode, 20);
+  const mst = rawMst ? normalizeMstInput(rawMst) : '';
+
+  let soDienThoai = cleanOcrTextValue(
+    parsed.soDienThoai || parsed.phone || parsed.dienThoai || parsed.sdt,
+    40,
+  );
+  if (soDienThoai) {
+    const phoneMatch = /(?:\+?84|0)[\d.\-\s()]{7,18}/.exec(soDienThoai);
+    soDienThoai = phoneMatch ? phoneMatch[0].replace(/\s+/g, ' ').replace(/[.\-\s]+$/, '').trim() : '';
+    const digits = soDienThoai.replace(/\D/g, '');
+    if (digits.length < 8 || digits.length > 13 || digits.startsWith('1800') || digits.startsWith('1900')) {
+      soDienThoai = '';
+    }
+  }
+
+  let email = cleanOcrTextValue(parsed.email || parsed.thuDienTu, 160).toLowerCase();
+  if (email) {
+    const em = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.exec(email);
+    email = em ? em[0].toLowerCase() : '';
+    if (email && PDF_OCR_IGNORED_DOMAINS.some((dom) => email.endsWith(dom))) {
+      email = '';
+    }
+  }
+
+  const tenDoanhNghiep = cleanOcrTextValue(parsed.tenDoanhNghiep || parsed.companyName, 240);
+  const diaChi = cleanOcrTextValue(parsed.diaChi || parsed.address, 300);
+  const nguoiDaiDien = cleanOcrTextValue(parsed.nguoiDaiDien || parsed.representative, 120);
+
+  return {
+    mst,
+    tenDoanhNghiep,
+    soDienThoai,
+    email,
+    diaChi,
+    nguoiDaiDien,
+  };
+}
+
+async function ocrPdfImagesWithWorkersAI(env, images, promptText) {
+  if (!env?.AI || typeof env.AI.run !== 'function') {
+    return { ok: false, skipped: true, error: '' };
+  }
+  const models = getCfAiVisionModels(env);
+  let lastError = '';
+
+  for (const model of models) {
+    try {
+      const result = await env.AI.run(model, {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: promptText },
+              ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUri } })),
+            ],
+          },
+        ],
+        temperature: 0,
+        max_tokens: 512,
+      });
+      const rawText = extractTextFromVisionResponse(result);
+      const parsed = parseVisionPdfOcrJson(rawText);
+      if (parsed) {
+        return { ok: true, skipped: false, provider: 'workers-ai', model, data: parsed };
+      }
+      lastError = `Workers AI (${model}) không trả về JSON hợp lệ.`;
+    } catch (err) {
+      lastError = `Workers AI (${model}): ${String(err?.message || err || 'lỗi').slice(0, 120)}`;
+    }
+  }
+
+  return { ok: false, skipped: false, error: lastError || 'Workers AI không đọc được ảnh PDF.' };
+}
+
+async function ocrPdfImagesWithGroq(env, images, promptText) {
+  const groqKeys = collectGroqApiKeys(env);
+  if (groqKeys.length === 0) {
+    return { ok: false, skipped: true, error: '' };
+  }
+  const models = getGroqVisionModels(env);
+  let lastError = '';
+
+  for (const model of models) {
+    for (const apiKey of groqKeys) {
+      try {
+        const res = await fetchWithTimeout(
+          GROQ_CHAT_COMPLETIONS_URL,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${apiKey}`,
+            },
+            body: JSON.stringify({
+              model,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    { type: 'text', text: promptText },
+                    ...images.map((img) => ({ type: 'image_url', image_url: { url: img.dataUri } })),
+                  ],
+                },
+              ],
+              temperature: 0,
+              max_tokens: 512,
+            }),
+          },
+          VISION_HTTP_TIMEOUT_MS,
+        );
+
+        if (res.status === 429) {
+          lastError = `Groq (${model}) chạm giới hạn tốc độ (429).`;
+          continue;
+        }
+        if (!res.ok) {
+          lastError = `Groq HTTP ${res.status} (${model}).`;
+          if (res.status === 401 || res.status === 403) continue;
+          break;
+        }
+
+        const json = await res.json();
+        const rawText = extractTextFromVisionResponse(json);
+        const parsed = parseVisionPdfOcrJson(rawText);
+        if (parsed) {
+          return { ok: true, skipped: false, provider: 'groq', model, data: parsed };
+        }
+        lastError = `Groq (${model}) không trả về JSON hợp lệ.`;
+        break;
+      } catch (err) {
+        lastError = `Groq (${model}) lỗi (${err?.name === 'AbortError' ? 'timeout' : 'network'}).`;
+        break;
+      }
+    }
+  }
+
+  return { ok: false, skipped: false, error: lastError || 'Groq Vision không đọc được ảnh PDF.' };
+}
+
+async function ocrPdfImagesWithGemini(env, images, promptText) {
+  const geminiKeys = collectGeminiApiKeys(env);
+  if (geminiKeys.length === 0) {
+    return { ok: false, skipped: true, error: '' };
+  }
+  const models = getGeminiVisionModels(env);
+  let lastError = '';
+
+  for (const model of models) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    for (const geminiKey of geminiKeys) {
+      try {
+        const res = await fetchWithTimeout(
+          `${endpoint}?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    { text: promptText },
+                    ...images.map((img) => ({
+                      inlineData: { mimeType: img.mimeType, data: img.base64 },
+                    })),
+                  ],
+                },
+              ],
+              generationConfig: {
+                temperature: 0,
+                maxOutputTokens: 512,
+              },
+            }),
+          },
+          VISION_HTTP_TIMEOUT_MS,
+        );
+
+        if (res.status === 429) {
+          lastError = `Gemini (${model}) vượt giới hạn tốc độ (429).`;
+          continue;
+        }
+        if (!res.ok) {
+          lastError = `Gemini HTTP ${res.status} (${model}).`;
+          if (res.status === 401 || res.status === 403) continue;
+          break;
+        }
+
+        const json = await res.json();
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        const candidateText = parts
+          .filter((p) => !p?.thought && typeof p?.text === 'string')
+          .map((p) => p.text)
+          .join('');
+        const parsed = parseVisionPdfOcrJson(candidateText);
+        if (parsed) {
+          return { ok: true, skipped: false, provider: 'gemini', model, data: parsed };
+        }
+        lastError = `Gemini (${model}) không trả về JSON hợp lệ.`;
+        break;
+      } catch (err) {
+        lastError = `Gemini (${model}) lỗi (${err?.name === 'AbortError' ? 'timeout' : 'network'}).`;
+        break;
+      }
+    }
+  }
+
+  return { ok: false, skipped: false, error: lastError || 'Gemini Vision không đọc được ảnh PDF.' };
+}
+
+async function handleDkkdPdfOcr(request, env, corsHeaders) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse(
+      { ok: false, error: 'Nội dung JSON gửi lên /api/dkkd-pdf-ocr không hợp lệ.' },
+      400,
+      corsHeaders,
+    );
+  }
+
+  const rawImages = Array.isArray(body?.images) ? body.images.slice(0, 2) : [];
+  const images = rawImages.map(sanitizeOcrImageItem).filter(Boolean);
+  if (images.length === 0) {
+    return jsonResponse(
+      { ok: false, error: 'Thiếu ảnh trang PDF hợp lệ (hỗ trợ tối đa 2 trang JPEG/PNG).' },
+      400,
+      corsHeaders,
+    );
+  }
+
+  const mstHint = normalizeMstInput(body?.mst || '');
+  const promptText = mstHint
+    ? `${PDF_CONTACT_OCR_PROMPT} Expected enterprise tax code (MST): ${mstHint}.`
+    : PDF_CONTACT_OCR_PROMPT;
+
+  const tierErrors = [];
+  let attempted = 0;
+  const tiers = [
+    () => ocrPdfImagesWithWorkersAI(env, images, promptText),
+    () => ocrPdfImagesWithGroq(env, images, promptText),
+    () => ocrPdfImagesWithGemini(env, images, promptText),
+  ];
+
+  for (const runTier of tiers) {
+    const res = await runTier();
+    if (res.skipped) continue;
+    attempted += 1;
+    if (res.ok && res.data) {
+      return jsonResponse(
+        {
+          ok: true,
+          provider: res.provider,
+          model: res.model,
+          ...res.data,
+        },
+        200,
+        corsHeaders,
+      );
+    }
+    if (res.error) tierErrors.push(res.error);
+  }
+
+  if (attempted === 0) {
+    return jsonResponse(
+      {
+        ok: false,
+        error:
+          'Worker chưa cấu hình tầng Vision AI nào (Workers AI [ai], GROQ_API_KEY hoặc GEMINI_API_KEY) để đọc PDF ảnh scan.',
+      },
+      503,
+      corsHeaders,
+    );
+  }
+
+  return jsonResponse(
+    {
+      ok: false,
+      error: tierErrors.join(' | ') || 'Các tầng Vision AI không trích được dữ liệu từ ảnh PDF.',
+    },
+    422,
+    corsHeaders,
+  );
 }
 
 /* ============================================================================

@@ -17,7 +17,7 @@ import {
 import { validateAndNormalizeMst } from '../utils/mstValidator';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 import { resolveBusinessType } from '../utils/enterpriseClassifier';
-import { parseDkkdPdfArrayBuffer } from '../utils/dkkdPdfParser';
+import { parseDkkdPdfWithVisionFallback } from '../utils/dkkdPdfParser';
 import {
   fetchTaxLookup,
   resolveWorkerBaseUrl,
@@ -517,13 +517,22 @@ export async function triggerDkkdServerCronRun(params: {
 }
 
 /**
- * Tải file PDF Bố cáo trung gian qua Cloudflare Worker (/api/dkkd-pdf) và giải mã văn bản tại trình duyệt.
+ * Tải file PDF Bố cáo qua Cloudflare Worker (/api/dkkd-pdf — ưu tiên luồng tìm MST công khai
+ * trên dichvuthongtin.dkkd.gov.vn không cần đăng nhập) và giải mã 2 lớp: PDF.js -> Vision AI OCR.
  */
 export async function fetchAndParseAnnouncementPdf(params: {
   settings: AppSettings;
   announcement: Pick<
     DkkdAnnouncementRecord,
-    'tabId' | 'detailUrl' | 'pageNumber' | 'pdfPostbackTarget' | 'pdfPostbackArg' | 'pdfInputName'
+    | 'mst'
+    | 'tabId'
+    | 'loaiThongBao'
+    | 'thoiGian'
+    | 'detailUrl'
+    | 'pageNumber'
+    | 'pdfPostbackTarget'
+    | 'pdfPostbackArg'
+    | 'pdfInputName'
   >;
   dkkdCookie?: string;
   signal?: AbortSignal;
@@ -537,10 +546,16 @@ export async function fetchAndParseAnnouncementPdf(params: {
   }
 
   const { announcement } = params;
-  if (!announcement.detailUrl && !announcement.pdfPostbackTarget && !announcement.pdfInputName) {
+  const cleanMst = String(announcement.mst || '').trim();
+  if (
+    !cleanMst &&
+    !announcement.detailUrl &&
+    !announcement.pdfPostbackTarget &&
+    !announcement.pdfInputName
+  ) {
     return {
       ok: false,
-      error: 'Bản ghi không có đường dẫn hoặc mã postback tải file PDF.',
+      error: 'Bản ghi không có Mã số thuế hoặc thông tin để tải file PDF Bố cáo.',
     };
   }
 
@@ -549,6 +564,9 @@ export async function fetchAndParseAnnouncementPdf(params: {
     tab: announcement.tabId,
     page: String(announcement.pageNumber || 1),
   });
+  if (cleanMst) qs.set('mst', cleanMst);
+  if (announcement.loaiThongBao) qs.set('loaiThongBao', announcement.loaiThongBao);
+  if (announcement.thoiGian) qs.set('thoiGian', announcement.thoiGian);
   if (announcement.detailUrl) qs.set('detailUrl', announcement.detailUrl);
   if (announcement.pdfPostbackTarget) qs.set('postbackTarget', announcement.pdfPostbackTarget);
   if (announcement.pdfPostbackArg) qs.set('postbackArg', announcement.pdfPostbackArg);
@@ -557,32 +575,32 @@ export async function fetchAndParseAnnouncementPdf(params: {
   const controller = new AbortController();
   const onParentAbort = () => controller.abort();
   params.signal?.addEventListener('abort', onParentAbort);
-  const timer = setTimeout(() => controller.abort(), 16000);
+  const timer = setTimeout(() => controller.abort(), 26000);
+
+  let buf: ArrayBuffer;
+  let pdfSource: DkkdPdfExtractResult['pdfSource'];
 
   try {
-    let res: Response;
-    if (cleanCookie) {
-      res = await fetch(`${baseUrl}/api/dkkd-pdf`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tab: announcement.tabId,
-          page: announcement.pageNumber || 1,
-          detailUrl: announcement.detailUrl || '',
-          postbackTarget: announcement.pdfPostbackTarget || '',
-          postbackArg: announcement.pdfPostbackArg || '',
-          inputName: announcement.pdfInputName || '',
-          dkkdCookie: cleanCookie,
-        }),
-        signal: controller.signal,
-      });
-      if (res.status === 404 || res.status === 405) {
-        res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
-          method: 'GET',
-          signal: controller.signal,
-        });
-      }
-    } else {
+    let res = await fetch(`${baseUrl}/api/dkkd-pdf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mst: cleanMst,
+        tab: announcement.tabId,
+        page: announcement.pageNumber || 1,
+        loaiThongBao: announcement.loaiThongBao || '',
+        thoiGian: announcement.thoiGian || '',
+        detailUrl: announcement.detailUrl || '',
+        postbackTarget: announcement.pdfPostbackTarget || '',
+        postbackArg: announcement.pdfPostbackArg || '',
+        inputName: announcement.pdfInputName || '',
+        ...(cleanCookie ? { dkkdCookie: cleanCookie } : {}),
+      }),
+      signal: controller.signal,
+    });
+
+    // Tương thích ngược nếu Cloudflare Worker bản cũ chưa hỗ trợ POST /api/dkkd-pdf
+    if (res.status === 404 || res.status === 405) {
       res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
         method: 'GET',
         signal: controller.signal,
@@ -599,8 +617,16 @@ export async function fetchAndParseAnnouncementPdf(params: {
       return { ok: false, error: errMsg };
     }
 
-    const buf = await res.arrayBuffer();
-    return await parseDkkdPdfArrayBuffer(buf);
+    const rawSource = (res.headers.get('x-dkkd-pdf-source') || '').trim();
+    if (
+      rawSource === 'public-search' ||
+      rawSource === 'direct' ||
+      rawSource === 'postback'
+    ) {
+      pdfSource = rawSource;
+    }
+
+    buf = await res.arrayBuffer();
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === 'AbortError';
     return {
@@ -613,6 +639,17 @@ export async function fetchAndParseAnnouncementPdf(params: {
     clearTimeout(timer);
     params.signal?.removeEventListener('abort', onParentAbort);
   }
+
+  const parsed = await parseDkkdPdfWithVisionFallback(buf, {
+    baseUrl,
+    mst: cleanMst,
+    tabId: announcement.tabId,
+    signal: params.signal,
+  });
+  return {
+    ...parsed,
+    pdfSource,
+  };
 }
 
 /* ============================================================================
@@ -630,6 +667,7 @@ export interface DkkdSyncProgress {
   skippedCount: number;
   riskAlertCount: number;
   pdfContactsFound: number;
+  pdfVisionOcrCount: number;
   errorCount: number;
   currentMst: string;
 }
@@ -662,6 +700,7 @@ export interface DkkdSyncOptions {
       skippedCount: number;
       riskAlertCount: number;
       pdfContactsFound: number;
+      pdfVisionOcrCount: number;
       errorCount: number;
     }) => void;
   };
@@ -767,6 +806,7 @@ export class DkkdSyncEngine {
     let skippedCount = 0;
     let riskAlertCount = 0;
     let pdfContactsFound = 0;
+    let pdfVisionOcrCount = 0;
     let errorCount = 0;
     let currentMst = '';
     let stage = 'Bước 1/4: Chuẩn hóa MST & khử trùng bố cáo...';
@@ -783,6 +823,7 @@ export class DkkdSyncEngine {
         skippedCount,
         riskAlertCount,
         pdfContactsFound,
+        pdfVisionOcrCount,
         errorCount,
         currentMst,
       });
@@ -858,24 +899,30 @@ export class DkkdSyncEngine {
         skippedCount: 0,
         riskAlertCount: 0,
         pdfContactsFound: 0,
+        pdfVisionOcrCount: 0,
         errorCount: 0,
       });
       return;
     }
 
-    // Cấu hình tốc độ an toàn theo yêu cầu (HYBRID/GDT: 1 luồng 1200ms; VIETQR: 2 luồng 500ms)
+    // Cấu hình tốc độ an toàn (ưu tiên 1 luồng tuần tự khi bật tải PDF công khai ĐKKD để tránh 429)
     const isDkkdOnly = !options.autoLookupTax || options.enrichProvider === 'dkkd_only';
+    const hasPdfAutoTasks = tasks.some((t) => t.shouldExtractPdf);
 
-    const concurrency = isDkkdOnly
-      ? 2
-      : options.enrichProvider === 'vietqr'
-        ? Math.min(Math.max(options.settings.vietqrConcurrency, 1), 2)
-        : 1;
+    const concurrency = hasPdfAutoTasks
+      ? 1
+      : isDkkdOnly
+        ? 2
+        : options.enrichProvider === 'vietqr'
+          ? Math.min(Math.max(options.settings.vietqrConcurrency, 1), 2)
+          : 1;
 
     const delayMs = isDkkdOnly
-      ? 140
+      ? hasPdfAutoTasks
+        ? 450
+        : 140
       : options.enrichProvider === 'vietqr'
-        ? Math.max(options.settings.vietqrDelayMs, 500)
+        ? Math.max(options.settings.vietqrDelayMs, hasPdfAutoTasks ? 700 : 500)
         : Math.max(options.settings.gdtDelayMs, 1200);
 
     let cursor = 0;
@@ -894,17 +941,21 @@ export class DkkdSyncEngine {
         if (runningRec) options.callbacks.onRecordUpserted(runningRec);
       }
 
-      // 3A. Trích xuất SĐT & Email từ PDF Bố cáo (cho DN Mới thành lập & DN Đang thay đổi)
+      // 3A. Luôn tải PDF Bố cáo mới nhất để trích & cập nhật SĐT + Email (cho DN Mới & DN Thay đổi)
       let pdfEmail = raw.extractedEmail || '';
       let pdfPhone = raw.extractedPhone || '';
       let pdfAddress = raw.extractedAddress || '';
       let pdfRep = raw.extractedRepresentative || '';
       let pdfStatus: DkkdAnnouncementRecord['pdfStatus'] = 'NONE';
+      let pdfUsedVisionAi = false;
+      let pdfSource: DkkdAnnouncementRecord['pdfSource'];
+      let madePdfNetworkCall = false;
 
       if (task.shouldExtractPdf) {
         if (pdfEmail || pdfPhone) {
           pdfStatus = 'EXTRACTED';
-        } else if (raw.detailUrl || raw.pdfPostbackTarget || raw.pdfInputName) {
+        } else if (raw.mst || raw.detailUrl || raw.pdfPostbackTarget || raw.pdfInputName) {
+          madePdfNetworkCall = true;
           if (typeof annId === 'number') {
             const fetchingRec = await updateDkkdAnnouncementState(annId, {
               pdfStatus: 'FETCHING',
@@ -923,6 +974,9 @@ export class DkkdSyncEngine {
             pdfPhone = pdfRes.soDienThoai || '';
             pdfAddress = pdfRes.diaChi || '';
             pdfRep = pdfRes.nguoiDaiDien || '';
+            pdfUsedVisionAi = Boolean(pdfRes.usedOcrFallback);
+            pdfSource = pdfRes.pdfSource;
+            if (pdfUsedVisionAi) pdfVisionOcrCount += 1;
             pdfStatus = pdfEmail || pdfPhone || pdfAddress ? 'EXTRACTED' : 'FAILED';
           } else {
             pdfStatus = 'FAILED';
@@ -938,6 +992,7 @@ export class DkkdSyncEngine {
             tabId: raw.tabId,
             userEmail: options.userEmail,
             permissions: options.permissions,
+            usedOcrFallback: pdfUsedVisionAi,
           });
           if (savedContacts.emailRecord || savedContacts.phoneRecord) {
             options.callbacks.onContactsExtracted(
@@ -974,6 +1029,8 @@ export class DkkdSyncEngine {
           const updated = await updateDkkdAnnouncementState(annId, {
             syncStatus: existingCache ? 'SKIPPED_EXISTS' : 'PENDING',
             pdfStatus,
+            pdfUsedVisionAi,
+            pdfSource,
             hasExtractedEmail: Boolean(pdfEmail),
             hasExtractedPhone: Boolean(pdfPhone),
             taxTenChinhThuc: existingCache?.data.tenChinhThuc,
@@ -985,7 +1042,7 @@ export class DkkdSyncEngine {
           });
           if (updated) options.callbacks.onRecordUpserted(updated);
         }
-        return false;
+        return madePdfNetworkCall;
       }
 
       if (
@@ -1008,6 +1065,8 @@ export class DkkdSyncEngine {
           const updated = await updateDkkdAnnouncementState(annId, {
             syncStatus: 'SKIPPED_EXISTS',
             pdfStatus,
+            pdfUsedVisionAi,
+            pdfSource,
             hasExtractedEmail: Boolean(pdfEmail),
             hasExtractedPhone: Boolean(pdfPhone),
             taxTenChinhThuc: existingCache.data.tenChinhThuc,
@@ -1019,7 +1078,7 @@ export class DkkdSyncEngine {
           });
           if (updated) options.callbacks.onRecordUpserted(updated);
         }
-        return false;
+        return madePdfNetworkCall;
       }
 
       // 3C. Chỉ lưu dữ liệu ĐKKD, chưa gọi GDT
@@ -1042,6 +1101,8 @@ export class DkkdSyncEngine {
           const updated = await updateDkkdAnnouncementState(annId, {
             syncStatus: isNew ? 'CREATED_IN_DB' : 'UPDATED_IN_DB',
             pdfStatus,
+            pdfUsedVisionAi,
+            pdfSource,
             hasExtractedEmail: Boolean(pdfEmail),
             hasExtractedPhone: Boolean(pdfPhone),
             taxTenChinhThuc: prelim.tenChinhThuc,
@@ -1053,7 +1114,7 @@ export class DkkdSyncEngine {
           });
           if (updated) options.callbacks.onRecordUpserted(updated);
         }
-        return false;
+        return madePdfNetworkCall;
       }
 
       // 3D. Tra cứu chi tiết qua GDT / HYBRID / VIETQR (có tự thử lại khi 422/429/5xx)
@@ -1099,6 +1160,8 @@ export class DkkdSyncEngine {
           const updated = await updateDkkdAnnouncementState(annId, {
             syncStatus: 'ERROR',
             pdfStatus,
+            pdfUsedVisionAi,
+            pdfSource,
             hasExtractedEmail: Boolean(pdfEmail),
             hasExtractedPhone: Boolean(pdfPhone),
             errorMessage: lastErrorMsg || 'Không thể tra cứu trạng thái thuế.',
@@ -1162,6 +1225,8 @@ export class DkkdSyncEngine {
         const updated = await updateDkkdAnnouncementState(annId, {
           syncStatus: isNew ? 'CREATED_IN_DB' : 'UPDATED_IN_DB',
           pdfStatus,
+          pdfUsedVisionAi,
+          pdfSource,
           hasExtractedEmail: Boolean(pdfEmail || lookupResult.email),
           hasExtractedPhone: Boolean(pdfPhone || lookupResult.soDienThoai),
           errorMessage: undefined,
@@ -1225,13 +1290,15 @@ export class DkkdSyncEngine {
       skippedCount,
       riskAlertCount,
       pdfContactsFound,
+      pdfVisionOcrCount,
       errorCount,
     });
   }
 }
 
 /**
- * Đọc PDF riêng lẻ cho 1 bản ghi bố cáo bất kỳ trong bảng (khi người dùng bấm nút "Đọc PDF").
+ * Đọc PDF riêng lẻ cho 1 bản ghi bố cáo bất kỳ trong bảng (khi người dùng bấm nút "PDF").
+ * Tự động đi đường tìm kiếm MST công khai trên dichvuthongtin.dkkd.gov.vn & Vision AI nếu gặp ảnh scan.
  */
 export async function extractSingleAnnouncementPdf(params: {
   record: DkkdAnnouncementRecord;
@@ -1245,6 +1312,8 @@ export async function extractSingleAnnouncementPdf(params: {
   phoneRecord?: CompanyPhoneRecord;
   foundEmail?: string;
   foundPhone?: string;
+  usedOcrFallback?: boolean;
+  pdfSource?: DkkdAnnouncementRecord['pdfSource'];
   error?: string;
 }> {
   const { record, settings, dkkdCookie, userEmail, permissions } = params;
@@ -1276,6 +1345,7 @@ export async function extractSingleAnnouncementPdf(params: {
       tabId: record.tabId,
       userEmail,
       permissions,
+      usedOcrFallback: Boolean(res.usedOcrFallback),
     });
     emailRecord = saved.emailRecord;
     phoneRecord = saved.phoneRecord;
@@ -1284,6 +1354,8 @@ export async function extractSingleAnnouncementPdf(params: {
   if (typeof record.id === 'number') {
     await updateDkkdAnnouncementState(record.id, {
       pdfStatus: res.email || res.soDienThoai ? 'EXTRACTED' : 'FAILED',
+      pdfUsedVisionAi: Boolean(res.usedOcrFallback),
+      pdfSource: res.pdfSource,
       hasExtractedEmail: Boolean(res.email || record.hasExtractedEmail),
       hasExtractedPhone: Boolean(res.soDienThoai || record.hasExtractedPhone),
       taxDiaChi: record.taxDiaChi || res.diaChi,
@@ -1297,5 +1369,7 @@ export async function extractSingleAnnouncementPdf(params: {
     phoneRecord,
     foundEmail: res.email,
     foundPhone: res.soDienThoai,
+    usedOcrFallback: Boolean(res.usedOcrFallback),
+    pdfSource: res.pdfSource,
   };
 }

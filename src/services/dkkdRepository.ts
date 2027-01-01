@@ -130,6 +130,7 @@ export async function persistExtractedPdfContactToSecureVault(params: {
   email?: string;
   phone?: string;
   tabId: DkkdTabId;
+  usedOcrFallback?: boolean;
   userEmail?: string | null;
   permissions: EffectivePermissions;
 }): Promise<{
@@ -159,10 +160,11 @@ export async function persistExtractedPdfContactToSecureVault(params: {
     return {};
   }
 
+  const aiSuffix = params.usedOcrFallback ? ' (Vision AI OCR)' : '';
   const note =
     params.tabId === 'DANG_KY_MOI'
-      ? 'Trích tự động từ PDF Bố cáo Đăng ký mới ĐKKD'
-      : 'Cập nhật tự động từ PDF Bố cáo Thay đổi ĐKKD';
+      ? `Trích tự động từ PDF Bố cáo Đăng ký mới ĐKKD${aiSuffix}`
+      : `Cập nhật mới nhất từ PDF Bố cáo Thay đổi ĐKKD${aiSuffix}`;
 
   try {
     return await saveCompanyContact({
@@ -245,6 +247,8 @@ export async function updateDkkdAnnouncementState(
       DkkdAnnouncementRecord,
       | 'syncStatus'
       | 'pdfStatus'
+      | 'pdfUsedVisionAi'
+      | 'pdfSource'
       | 'hasExtractedEmail'
       | 'hasExtractedPhone'
       | 'errorMessage'
