@@ -187,6 +187,12 @@ export async function checkWorkerHealth(rawBaseUrl: string): Promise<WorkerHealt
       supportsDkkdPdfOcr: Boolean(data.supportsDkkdPdfOcr),
       supportsDkkdCronBuffer: Boolean(data.supportsDkkdCronBuffer),
       supportsMasothueEnrich: Boolean(data.supportsMasothueEnrich),
+      supportsD1Directory: Boolean(data.supportsD1Directory),
+      supportsD1AutoSync: Boolean(data.supportsD1AutoSync),
+      hasD1: Boolean(data.hasD1),
+      d1TotalBusinesses: typeof data.d1TotalBusinesses === 'number' ? data.d1TotalBusinesses : 0,
+      d1WithPhone: typeof data.d1WithPhone === 'number' ? data.d1WithPhone : 0,
+      d1WithEmail: typeof data.d1WithEmail === 'number' ? data.d1WithEmail : 0,
       hasDkkdKv: Boolean(data.hasDkkdKv),
       dkkdBufferCount:
         typeof data.dkkdBufferCount === 'number' ? data.dkkdBufferCount : 0,

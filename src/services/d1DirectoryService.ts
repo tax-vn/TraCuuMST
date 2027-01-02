@@ -643,6 +643,14 @@ const d1SyncBuffer = new Map<string, D1ImportRowInput>();
 let d1SyncFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let d1SyncInFlight = false;
 const d1SyncCooldownByBaseUrl = new Map<string, number>();
+
+// Hàng đợi làm mới phía máy chủ (/api/d1-refresh) dành cho khách chưa đăng nhập (chỉ gửi mã MST, Worker tự xác thực & ghi D1)
+const guestD1RefreshBuffer = new Set<string>();
+const guestD1RefreshedSessionSet = new Set<string>();
+let guestD1FlushTimer: ReturnType<typeof setTimeout> | null = null;
+let guestD1InFlight = false;
+const guestD1CooldownByBaseUrl = new Map<string, number>();
+
 let d1UnloadHookAttached = false;
 
 export function setActiveD1SyncSettings(settings: AppSettings): void {
@@ -665,7 +673,8 @@ export function taxResultToD1SyncRow(result: TaxLookupResult): D1ImportRowInput 
     coQuanThue: String(result.coQuanThue || '').trim() || undefined,
     email: String(result.email || '').trim() || undefined,
     phone: String(result.soDienThoai || '').trim() || undefined,
-    updatedAt: String(result.ngayThayDoiThongTin || '').trim() || new Date().toISOString().slice(0, 10),
+    // Luôn đóng dấu ngày đồng bộ thực tế để tránh mốc ngày thay đổi cũ gây lặp lại làm mới D1
+    updatedAt: new Date().toISOString().slice(0, 10),
   };
 }
 
@@ -694,6 +703,9 @@ function ensureD1UnloadFlushHook(): void {
     if (d1SyncBuffer.size > 0) {
       void flushD1AutoSyncNow();
     }
+    if (guestD1RefreshBuffer.size > 0) {
+      void flushGuestD1RefreshNow();
+    }
   };
   window.addEventListener('pagehide', onHide);
   document.addEventListener('visibilitychange', () => {
@@ -701,9 +713,91 @@ function ensureD1UnloadFlushHook(): void {
   });
 }
 
+function queueGuestServerRefreshMst(mst: string): void {
+  if (!mst || guestD1RefreshedSessionSet.has(mst)) return;
+  guestD1RefreshedSessionSet.add(mst);
+  guestD1RefreshBuffer.add(mst);
+  ensureD1UnloadFlushHook();
+
+  if (guestD1RefreshBuffer.size >= 5) {
+    if (guestD1FlushTimer) {
+      clearTimeout(guestD1FlushTimer);
+      guestD1FlushTimer = null;
+    }
+    void flushGuestD1RefreshNow();
+    return;
+  }
+
+  if (!guestD1FlushTimer) {
+    guestD1FlushTimer = setTimeout(() => {
+      guestD1FlushTimer = null;
+      void flushGuestD1RefreshNow();
+    }, 900);
+  }
+}
+
+export async function flushGuestD1RefreshNow(settingsOverride?: AppSettings): Promise<void> {
+  if (settingsOverride) {
+    activeD1SyncSettings = settingsOverride;
+  }
+  if (guestD1InFlight || guestD1RefreshBuffer.size === 0 || !activeD1SyncSettings) return;
+
+  const { baseUrl } = resolveWorkerBaseUrl(activeD1SyncSettings);
+  if (!baseUrl || isD1TemporarilyUnavailable(baseUrl)) {
+    guestD1RefreshBuffer.clear();
+    return;
+  }
+
+  const cooldownUntil = guestD1CooldownByBaseUrl.get(baseUrl) || 0;
+  if (Date.now() < cooldownUntil) {
+    guestD1RefreshBuffer.clear();
+    return;
+  }
+
+  guestD1InFlight = true;
+  try {
+    while (guestD1RefreshBuffer.size > 0) {
+      const batch = Array.from(guestD1RefreshBuffer).slice(0, 5);
+      for (const m of batch) {
+        guestD1RefreshBuffer.delete(m);
+      }
+
+      const res = await fetch(`${baseUrl}/api/d1-refresh`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ msts: batch }),
+        keepalive: true,
+      });
+
+      if (res.status === 404) {
+        guestD1CooldownByBaseUrl.set(baseUrl, Date.now() + D1_NEGATIVE_CACHE_MS);
+        guestD1RefreshBuffer.clear();
+        break;
+      }
+
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { hasD1?: boolean };
+        if (data.hasD1 === false) {
+          markD1TemporarilyUnavailable(baseUrl);
+          guestD1RefreshBuffer.clear();
+          break;
+        }
+      }
+    }
+  } catch {
+    // Bỏ qua lỗi mạng thoáng qua, không ảnh hưởng luồng tra cứu chính của người dùng
+  } finally {
+    guestD1InFlight = false;
+  }
+}
+
 /**
  * Đẩy 1 bản ghi doanh nghiệp/liên hệ mới vào hàng đợi gom lô đồng bộ tự động lên Cloudflare D1.
- * Tự gộp theo MST, tự hoãn 1.2 giây để gom nhiều bản ghi thành 1 request gọn nhẹ và giữ vững gói miễn phí 0 VNĐ.
+ * - Khi đã đăng nhập: gom lô gọi POST /api/d1-sync (kèm token RBAC kiểm soát quyền SĐT/Email phía Worker).
+ * - Khi chưa đăng nhập (khách): chỉ gửi mã MST lên POST /api/d1-refresh để Worker tự xác thực từ nguồn gốc rồi ghi D1 (Zero-Trust).
  */
 export function queueBusinessSyncToD1(
   row: D1ImportRowInput | null | undefined,
@@ -715,6 +809,12 @@ export function queueBusinessSyncToD1(
   if (!row || !row.mst) return;
   const mst = String(row.mst).replace(/\s+/g, '').trim();
   if (!mst) return;
+
+  // Chế độ khách chưa đăng nhập -> gửi riêng mã MST để Worker tự tra nguồn chuẩn & đồng bộ vào D1
+  if (!auth.currentUser) {
+    queueGuestServerRefreshMst(mst);
+    return;
+  }
 
   // Bỏ qua nếu bản ghi hoàn toàn không có thông tin gì ngoài MST
   const hasAnyField = Boolean(
@@ -730,9 +830,6 @@ export function queueBusinessSyncToD1(
       row.phone,
   );
   if (!hasAnyField) return;
-
-  // Chỉ xếp hàng khi đã đăng nhập (tránh gọi /api/d1-sync vô ích ở chế độ khách)
-  if (!auth.currentUser) return;
 
   ensureD1UnloadFlushHook();
   d1SyncBuffer.set(mst, mergeQueuedD1Row(d1SyncBuffer.get(mst), { ...row, mst }));

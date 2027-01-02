@@ -970,6 +970,10 @@ export default function App() {
         }
       }
 
+      if (fromCache && result && result.ok && result.found) {
+        queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
+      }
+
       const quickRow: BatchRow = {
         id: `quick_${Date.now()}`,
         rowIndex: 1,
@@ -994,9 +998,42 @@ export default function App() {
     }
   };
 
-  // Tra lại 1 dòng đơn lẻ (bỏ qua cache)
+  // Tra lại 1 dòng đơn lẻ (bỏ qua cache — hỗ trợ cả dòng trong bảng lẫn hồ sơ mở từ Tra cứu nhanh)
   const handleRetrySingleRow = async (targetRow: BatchRow) => {
     if (queueRef.current.isRunning() || targetRow.validationStatus === 'SAI_CAU_TRUC') return;
+
+    const existsInTable = rowsRef.current.some((r) => r.lookupKey === targetRow.lookupKey);
+    if (!existsInTable) {
+      setQuickLoading(true);
+      try {
+        const fresh = await fetchTaxLookup({
+          mst: targetRow.mstChuan,
+          provider: settings.provider,
+          entityType: targetRow.entityType,
+          settings,
+        });
+        await saveCachedResult(targetRow.mstChuan, fresh).catch(() => {});
+        setDbRefreshToken((n) => n + 1);
+        if (fresh.ok && fresh.found) {
+          queueBusinessSyncToD1(taxResultToD1SyncRow(fresh), settings);
+        }
+        if (user && fresh.ok) {
+          void saveCloudCachedMst(user.uid, targetRow.mstChuan, fresh).catch(() => {});
+        }
+        setSelectedDetailRow((current) =>
+          current && current.lookupKey === targetRow.lookupKey
+            ? { ...current, fromCache: false, lookupState: 'HOAN_THANH', errorMessage: undefined, result: fresh }
+            : current,
+        );
+        showToast('ok', `Đã tra mới MST ${targetRow.mstChuan} và đồng bộ dữ liệu.`);
+      } catch (err) {
+        showToast('err', err instanceof Error ? err.message : `Lỗi khi tra mới MST ${targetRow.mstChuan}.`);
+      } finally {
+        setQuickLoading(false);
+      }
+      return;
+    }
+
     await startQueueForRows([targetRow], {
       bypassCache: true,
       modeLabel: `tra mới MST ${targetRow.mstChuan}`,

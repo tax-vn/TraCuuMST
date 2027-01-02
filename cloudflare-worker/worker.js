@@ -233,11 +233,16 @@ export default {
         return await handleD1Sync(request, env, corsHeaders);
       }
 
+      // Route 16: Làm mới & đồng bộ D1 xác thực hoàn toàn phía máy chủ (dùng cho cả khách chưa đăng nhập — không nhận dữ liệu tin cậy từ client)
+      if (pathname === '/api/d1-refresh' && request.method === 'POST') {
+        return await handleD1Refresh(request, env, corsHeaders);
+      }
+
       return jsonResponse(
         {
           ok: false,
           error:
-            'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer, POST /api/dkkd-cron-run, GET /api/d1-stats, GET /api/d1-lookup, POST /api/d1-batch, POST /api/d1-import và POST /api/d1-sync',
+            'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer, POST /api/dkkd-cron-run, GET /api/d1-stats, GET /api/d1-lookup, POST /api/d1-batch, POST /api/d1-import, POST /api/d1-sync và POST /api/d1-refresh',
         },
         404,
         corsHeaders,
@@ -6942,7 +6947,8 @@ function taxLookupPayloadToD1Row(result) {
     coQuanThue: result?.coQuanThue || '',
     email: result?.email || '',
     phone: result?.soDienThoai || '',
-    updatedAt: result?.ngayThayDoiThongTin || new Date().toISOString().slice(0, 10),
+    // Luôn đóng dấu ngày đồng bộ thực tế trên D1 (YYYY-MM-DD) để tránh mốc ngày thay đổi cũ gây vòng lặp tra lại
+    updatedAt: new Date().toISOString().slice(0, 10),
   };
 }
 
@@ -7070,14 +7076,7 @@ async function upsertRecordsIntoD1WithMeta(env, rawRows, options = {}) {
   ];
 
   const isExistingTimestampOld = (rawUpdated) => {
-    const s = String(rawUpdated || '').trim();
-    if (!s) return true;
-    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    const ms = iso
-      ? Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
-      : Date.parse(s);
-    if (!Number.isFinite(ms)) return true;
-    return Date.now() - ms > 7 * 24 * 60 * 60 * 1000;
+    return isD1TimestampOlderThanDays(rawUpdated, 7);
   };
 
   const toWrite = [];
@@ -7273,6 +7272,226 @@ async function handleD1Sync(request, env, corsHeaders) {
 
   return jsonResponse({ ok: true, hasD1: true, ...result }, 200, corsHeaders);
 }
+
+function isD1TimestampOlderThanDays(rawUpdated, days) {
+  const s = String(rawUpdated || '').trim();
+  if (!s) return true;
+  let ms = NaN;
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (dmy) {
+    ms = Date.UTC(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+  } else {
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    ms = iso
+      ? Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+      : Date.parse(s);
+  }
+  if (!Number.isFinite(ms)) return true;
+  return Date.now() - ms > days * 24 * 60 * 60 * 1000;
+}
+
+/**
+ * Tra cứu độc lập phía máy chủ cho 1 MST từ nguồn công khai (VietQR + Esgoo + bổ sung MaSoThue/TraTenCongTy)
+ * để tạo bản ghi 100% do Worker xác thực trước khi ghi vào Cloudflare D1.
+ */
+async function fetchServerVerifiedBusinessForD1(mst) {
+  const digits = mst.replace(/\D/g, '');
+  const isPersonal = digits.length === 12;
+
+  const [vqSettled, esSettled] = await Promise.allSettled([
+    lookupVietQR(mst),
+    isPersonal ? Promise.resolve(null) : lookupEsgoo(mst),
+  ]);
+
+  const vq = vqSettled.status === 'fulfilled' && vqSettled.value?.ok && vqSettled.value?.found
+    ? vqSettled.value
+    : null;
+  const es = esSettled.status === 'fulfilled' && esSettled.value?.ok && esSettled.value?.found
+    ? esSettled.value
+    : null;
+
+  let ttc = null;
+  let mstSite = null;
+
+  // Bổ sung hồ sơ chi tiết (đại diện, ngành nghề, ngày ĐK, cơ quan thuế, liên hệ công khai) nếu còn thiếu
+  if (!isPersonal && (!vq || !es || !es.nguoiDaiDien || !vq.tinhTrangGoc)) {
+    const [ttcSettled, mstSettled] = await Promise.allSettled([
+      enrichFromTratencongty(mst),
+      enrichFromMasothue(mst),
+    ]);
+    ttc = ttcSettled.status === 'fulfilled' ? ttcSettled.value : null;
+    mstSite = mstSettled.status === 'fulfilled' ? mstSettled.value : null;
+  }
+
+  const ten = cleanD1String(
+    vq?.tenChinhThuc || es?.tenChinhThuc || mstSite?.tenChinhThuc || '',
+    280,
+  );
+  const diaChi = cleanD1String(
+    vq?.diaChi || es?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
+    420,
+  );
+  const daiDien = cleanD1String(
+    es?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || vq?.nguoiDaiDien || '',
+    140,
+  );
+  const tinhTrang = cleanD1String(
+    vq?.tinhTrangGoc || es?.tinhTrangGoc || mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
+    180,
+  );
+  const loaiHinh = cleanD1String(
+    ttc?.loaiHinh || mstSite?.loaiHinh || es?.loaiHinh || '',
+    110,
+  );
+  const ngayDk = cleanD1String(
+    es?.ngayDangKy || ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
+    32,
+  );
+  const nganhNghe = cleanD1String(
+    mstSite?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
+    240,
+  );
+  const coQuanThue = cleanD1String(
+    mstSite?.coQuanThue || vq?.coQuanThue || es?.coQuanThue || '',
+    160,
+  );
+  const email = normalizeD1Email(ttc?.email || mstSite?.email || '');
+  const phone = normalizeD1Phone(ttc?.soDienThoai || mstSite?.soDienThoai || '');
+
+  if (!ten && !diaChi && !tinhTrang) {
+    return null;
+  }
+
+  return {
+    mst,
+    ten,
+    diaChi,
+    daiDien,
+    tinhTrang,
+    loaiHinh,
+    ngayDk,
+    nganhNghe,
+    coQuanThue,
+    email,
+    phone,
+    updatedAt: new Date().toISOString().slice(0, 10),
+  };
+}
+
+/**
+ * Route làm mới & đồng bộ Cloudflare D1 100% xác thực phía máy chủ (Zero-Trust):
+ * - Hoạt động cả khi người dùng CHƯA đăng nhập (khách tra cứu nhanh / hàng loạt).
+ * - Client chỉ gửi danh sách mã số thuế (`{ msts: [...] }`, tối đa 5 MST/lượt) — tuyệt đối KHÔNG tin dữ liệu doanh nghiệp từ client.
+ * - Worker tự kiểm tra D1: nếu bản ghi đã có đủ tên + trạng thái thuế và cập nhật trong vòng 7 ngày thì bỏ qua ngay (0 lượt ghi, 0 gọi nguồn ngoài).
+ * - Nếu bản ghi chưa có, thiếu trạng thái thuế hoặc đã cũ -> Worker tự tra trực tiếp từ VietQR/Esgoo/MaSoThue/TraTenCongTy rồi ghi ngược vào D1.
+ */
+async function handleD1Refresh(request, env, corsHeaders) {
+  if (!hasD1Binding(env)) {
+    return jsonResponse({ ok: true, hasD1: false, refreshed: 0, skippedFresh: 0 }, 200, corsHeaders);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Payload JSON không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const rawMsts = Array.isArray(body?.msts) ? body.msts : [];
+  const uniqueMsts = [];
+  const seen = new Set();
+  for (const raw of rawMsts) {
+    const mst = normalizeD1Mst(raw);
+    if (mst && !seen.has(mst)) {
+      seen.add(mst);
+      uniqueMsts.push(mst);
+      if (uniqueMsts.length >= 5) break;
+    }
+  }
+
+  if (uniqueMsts.length === 0) {
+    return jsonResponse({ ok: true, hasD1: true, refreshed: 0, skippedFresh: 0 }, 200, corsHeaders);
+  }
+
+  // Đọc nhanh hiện trạng trên D1 (tối đa 5 row reads) để chỉ làm mới những MST thật sự cần
+  const existingMap = new Map();
+  try {
+    const placeholders = uniqueMsts.map(() => '?').join(',');
+    const res = await env.MST_D1.prepare(
+      `SELECT mst, ten, dia_chi, tinh_trang, updated_at FROM businesses WHERE mst IN (${placeholders})`,
+    )
+      .bind(...uniqueMsts)
+      .all();
+    for (const r of res?.results || []) {
+      if (r && r.mst) existingMap.set(String(r.mst), r);
+    }
+  } catch {
+    await ensureD1Schema(env);
+  }
+
+  const mstsToRefresh = [];
+  let skippedFresh = 0;
+
+  for (const mst of uniqueMsts) {
+    const cur = existingMap.get(mst);
+    if (!cur) {
+      mstsToRefresh.push(mst);
+      continue;
+    }
+    const hasCoreFields =
+      Boolean(String(cur.ten || '').trim()) &&
+      Boolean(String(cur.tinh_trang || '').trim());
+    const isFresh = hasCoreFields && !isD1TimestampOlderThanDays(cur.updated_at, 7);
+    if (isFresh) {
+      skippedFresh += 1;
+    } else {
+      mstsToRefresh.push(mst);
+    }
+  }
+
+  if (mstsToRefresh.length === 0) {
+    return jsonResponse(
+      { ok: true, hasD1: true, refreshed: 0, unchanged: 0, skippedFresh },
+      200,
+      corsHeaders,
+    );
+  }
+
+  const settled = await Promise.allSettled(
+    mstsToRefresh.map((mst) => fetchServerVerifiedBusinessForD1(mst)),
+  );
+  const verifiedRows = [];
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && s.value) {
+      verifiedRows.push(s.value);
+    }
+  }
+
+  if (verifiedRows.length === 0) {
+    return jsonResponse(
+      { ok: true, hasD1: true, refreshed: 0, unchanged: 0, skippedFresh },
+      200,
+      corsHeaders,
+    );
+  }
+
+  const writeResult = await upsertRecordsIntoD1WithMeta(env, verifiedRows, {
+    fillMissingOnly: false,
+  });
+
+  return jsonResponse(
+    {
+      ok: true,
+      hasD1: true,
+      refreshed: writeResult.written,
+      unchanged: writeResult.unchanged,
+      skippedFresh,
+    },
+    200,
+    corsHeaders,
+  );
+}
+
 
 
 
