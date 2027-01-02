@@ -24,6 +24,20 @@ import {
   sleepWithAbort,
   TaxApiError,
 } from './taxApiClient';
+import { auth } from './firebase';
+
+async function getDkkdAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...extra };
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // Bỏ qua nếu chưa đăng nhập; Worker sẽ trả 403 cho endpoint quản trị
+  }
+  return headers;
+}
 import {
   addDkkdScanLog,
   attachDkkdMetaToExistingMst,
@@ -112,12 +126,13 @@ export async function fetchDkkdTabFromWorker(params: {
 
     try {
       if (method === 'POST') {
+        const headers = await getDkkdAuthHeaders({
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        });
         return await fetch(`${baseUrl}/api/dkkd-scan`, {
           method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-          },
+          headers,
           body: JSON.stringify({
             tab: params.tab,
             page: fromPage,
@@ -143,9 +158,10 @@ export async function fetchDkkdTabFromWorker(params: {
         qs.set('scanStrategy', 'multi_slice');
         qs.set('sliceLimit', String(sliceLimit));
       }
+      const headers = await getDkkdAuthHeaders({ Accept: 'application/json' });
       return await fetch(`${baseUrl}/api/dkkd-scan?${qs.toString()}`, {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers,
         signal: controller.signal,
       });
     } finally {
@@ -386,9 +402,10 @@ export async function fetchDkkdBufferFromWorker(params: {
   const timer = setTimeout(() => controller.abort(), 12000);
 
   try {
+    const headers = await getDkkdAuthHeaders({ Accept: 'application/json' });
     const res = await fetch(`${baseUrl}/api/dkkd-buffer?${qs.toString()}`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers,
       signal: controller.signal,
     });
 
@@ -518,12 +535,13 @@ export async function triggerDkkdServerCronRun(params: {
   const timer = setTimeout(() => controller.abort(), 35000);
 
   try {
+    const headers = await getDkkdAuthHeaders({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    });
     const res = await fetch(`${baseUrl}/api/dkkd-cron-run`, {
       method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify(
         params.tabs && params.tabs.length > 0 ? { tabs: params.tabs } : {},
       ),
@@ -660,9 +678,10 @@ export async function fetchAndParseAnnouncementPdf(params: {
   let pdfSource: DkkdPdfExtractResult['pdfSource'];
 
   try {
+    const postHeaders = await getDkkdAuthHeaders({ 'Content-Type': 'application/json' });
     let res = await fetch(`${baseUrl}/api/dkkd-pdf`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: postHeaders,
       body: JSON.stringify({
         mst: cleanMst,
         tab: announcement.tabId,
@@ -680,8 +699,10 @@ export async function fetchAndParseAnnouncementPdf(params: {
 
     // Tương thích ngược nếu Cloudflare Worker bản cũ chưa hỗ trợ POST /api/dkkd-pdf
     if (res.status === 404 || res.status === 405) {
+      const getHeaders = await getDkkdAuthHeaders();
       res = await fetch(`${baseUrl}/api/dkkd-pdf?${qs.toString()}`, {
         method: 'GET',
+        headers: getHeaders,
         signal: controller.signal,
       });
     }

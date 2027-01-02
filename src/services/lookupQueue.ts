@@ -6,12 +6,11 @@ import type {
 } from '../types';
 import { getSmartCachedResult, saveCachedResult } from './db';
 import {
-  getCloudCachedMst,
-  getPublicMstRecord,
-  saveCloudCachedMst,
-  savePublicMstRecord,
-} from './cloudSyncService';
-import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
+  enrichBusinessProfileIfMissing,
+  fetchTaxLookup,
+  sleepWithAbort,
+  TaxApiError,
+} from './taxApiClient';
 import {
   batchLookupMstsFromD1,
   isD1HitStale,
@@ -101,7 +100,7 @@ export class LookupQueueEngine {
   }): Promise<void> {
     if (this.running) return;
 
-    const { tasks, settings, bypassCache, cloudUserId, callbacks } = params;
+    const { tasks, settings, bypassCache, callbacks } = params;
     if (tasks.length === 0) {
       callbacks.onComplete(false);
       return;
@@ -217,7 +216,7 @@ export class LookupQueueEngine {
         callbacks.onTaskStart(nextTask.lookupKey);
         emitProgress();
 
-        // 1. Kiểm tra IndexedDB Cache -> Kho Cloudflare D1 (586K+ DN) -> Kho DB MST dùng chung (/publicMstDirectory) -> Firestore cá nhân
+        // 1. Kiểm tra IndexedDB Cache cục bộ -> Kho Cloudflare D1 (586K+ DN)
         const d1Prefetched = d1PrefetchMap[nextTask.mstChuan];
         const staleD1Fallback =
           !bypassCache && d1Prefetched && isD1HitStale(d1Prefetched, settings)
@@ -237,33 +236,26 @@ export class LookupQueueEngine {
               await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
             }
 
-            if (!cached && !staleD1Fallback) {
-              cached = await getPublicMstRecord(
-                nextTask.mstChuan,
-                settings.provider,
-                settings.cacheDays,
-              );
-              if (cached) {
-                await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
-              }
-            }
-
-            if (!cached && !staleD1Fallback && cloudUserId) {
-              cached = await getCloudCachedMst(
-                cloudUserId,
-                nextTask.mstChuan,
-                settings.provider,
-                settings.cacheDays,
-              );
-              if (cached) {
-                await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
-                if (cached.found) {
-                  void savePublicMstRecord(cloudUserId, nextTask.mstChuan, cached);
+            if (cached) {
+              if (
+                cached.found &&
+                nextTask.entityType === 'dn' &&
+                (!cached.nguoiDaiDien || !cached.ngayDangKy)
+              ) {
+                const { result: enrichedCached, enriched } = await enrichBusinessProfileIfMissing(
+                  cached,
+                  nextTask.entityType,
+                  nextTask.mstChuan,
+                  settings,
+                  signal,
+                ).catch(() => ({ result: cached!, enriched: false }));
+                if (enriched) {
+                  cached = enrichedCached;
+                  await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
+                  queueBusinessSyncToD1(taxResultToD1SyncRow(cached), settings);
                 }
               }
-            }
 
-            if (cached) {
               this.cacheHits += 1;
               this.processedUnique += 1;
               if (cached.mucDoRuiRo === 'RUI_RO_CAO') {
@@ -294,7 +286,7 @@ export class LookupQueueEngine {
               ? mergeFreshResultWithD1Fallback(freshResult, staleD1Fallback)
               : freshResult;
 
-          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Kho D1 + Firestore nếu đã đăng nhập
+          // Lưu kết quả vào IndexedDB Cache cục bộ và đồng bộ lên Kho Cloudflare D1
           try {
             await saveCachedResult(nextTask.mstChuan, result);
           } catch {
@@ -302,9 +294,6 @@ export class LookupQueueEngine {
           }
           if (result.ok && result.found) {
             queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
-          }
-          if (cloudUserId && result.ok) {
-            void saveCloudCachedMst(cloudUserId, nextTask.mstChuan, result).catch(() => {});
           }
 
           this.processedUnique += 1;

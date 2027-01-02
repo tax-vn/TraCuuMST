@@ -13,6 +13,17 @@ import {
 import { classifyTaxStatus, formatTaxDate } from '../utils/taxStatusClassifier';
 import { resolveTaxAuthority } from '../utils/taxAuthorityResolver';
 import { formatRegistrationDate, resolveBusinessType } from '../utils/enterpriseClassifier';
+import { auth } from './firebase';
+
+async function getOptionalFirebaseIdToken(): Promise<string> {
+  try {
+    const user = auth.currentUser;
+    if (!user) return '';
+    return await user.getIdToken();
+  } catch {
+    return '';
+  }
+}
 
 const SETTINGS_STORAGE_KEY = 'tracuums_pro_settings_v1';
 
@@ -645,6 +656,12 @@ async function fetchEnrichCompanyAsFallback(params: {
   if (!baseUrl || entityType !== 'dn') return null;
 
   try {
+    const idToken = await getOptionalFirebaseIdToken();
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+
     const res = await fetchJsonWithTimeout<{
       ok?: boolean;
       sources?: string[];
@@ -664,7 +681,7 @@ async function fetchEnrichCompanyAsFallback(params: {
       `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(mst)}`,
       {
         method: 'GET',
-        headers: { Accept: 'application/json' },
+        headers,
       },
       6500,
       signal,
@@ -975,6 +992,12 @@ async function enrichRepresentativeIfNeeded(
     baseUrl
   ) {
     try {
+      const idToken = await getOptionalFirebaseIdToken();
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+
       const enrichRes = await fetchJsonWithTimeout<{
         ok?: boolean;
         tenQuocTe?: string;
@@ -993,7 +1016,7 @@ async function enrichRepresentativeIfNeeded(
         `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(result.mst || mst)}`,
         {
           method: 'GET',
-          headers: { Accept: 'application/json' },
+          headers,
         },
         8000,
         signal,
@@ -1045,6 +1068,44 @@ async function enrichRepresentativeIfNeeded(
     email: email || undefined,
     soDienThoai: soDienThoai || undefined,
   };
+}
+
+/**
+ * Bổ sung nhanh Người đại diện pháp luật & Ngày đăng ký cho bản ghi lấy từ Cache / Kho D1
+ * nếu đang bị trống, không gọi lại VietQR hay giải CAPTCHA GDT.
+ */
+export async function enrichBusinessProfileIfMissing(
+  result: TaxLookupResult,
+  entityType: EntityType,
+  mst: string,
+  settings: AppSettings,
+  signal?: AbortSignal,
+): Promise<{ result: TaxLookupResult; enriched: boolean }> {
+  if (!result.found || entityType !== 'dn') {
+    return { result, enriched: false };
+  }
+
+  const hasRep = Boolean(cleanField(result.nguoiDaiDien));
+  const hasRegDate = Boolean(formatRegistrationDate(result.ngayDangKy));
+  if (hasRep && hasRegDate) {
+    return { result, enriched: false };
+  }
+
+  const { baseUrl } = resolveWorkerBaseUrl(settings);
+  if (!baseUrl) {
+    return { result, enriched: false };
+  }
+
+  const next = await enrichRepresentativeIfNeeded(result, baseUrl, entityType, mst, signal);
+  const enriched = Boolean(
+    (next.nguoiDaiDien && next.nguoiDaiDien !== result.nguoiDaiDien) ||
+      (next.ngayDangKy && next.ngayDangKy !== result.ngayDangKy) ||
+      (next.nganhNgheChinh && !result.nganhNgheChinh) ||
+      (next.tenQuocTe && !result.tenQuocTe) ||
+      (next.soDienThoai && !result.soDienThoai) ||
+      (next.email && !result.email),
+  );
+  return { result: next, enriched };
 }
 
 async function fetchViaGdtPipeline(params: {

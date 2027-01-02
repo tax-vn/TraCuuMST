@@ -175,36 +175,50 @@ export default {
 
       // Route 4: Tra cứu Mã số thuế thống nhất (giải CAPTCHA phía Worker / VietQR)
       if (pathname === '/api/tax-lookup' && request.method === 'GET') {
+        const limited = checkPublicRateLimit(request, 'tax-lookup', 30, 60_000, corsHeaders);
+        if (limited) return limited;
         return await handleTaxLookup(url, env, ctx, corsHeaders);
       }
 
-      // Route 5: Bổ sung Người đại diện pháp luật cho doanh nghiệp (CORS *)
+      // Route 5: Bổ sung Người đại diện pháp luật, Ngày đăng ký & hồ sơ doanh nghiệp (RBAC kiểm soát SĐT/Email phía Worker)
       if (pathname === '/api/enrich-company' && request.method === 'GET') {
-        return await handleEnrichCompany(url, env, ctx, corsHeaders);
+        const limited = checkPublicRateLimit(request, 'enrich-company', 60, 60_000, corsHeaders);
+        if (limited) return limited;
+        return await handleEnrichCompany(request, url, env, ctx, corsHeaders);
       }
 
-      // Route 6: Quét Bố cáo Điện tử ĐKKD (7 TAB ASP.NET WebForms — hỗ trợ Trang 1, Multi-Slice không đăng nhập & Cookie Trang 2–5)
+      // Route 6: Quét Bố cáo Điện tử ĐKKD (chỉ Quản trị chính xác thực Firebase Token)
       if (pathname === '/api/dkkd-scan' && (request.method === 'GET' || request.method === 'POST')) {
+        const authErr = await requirePrimaryAdminAccess(request, env, corsHeaders);
+        if (authErr) return authErr;
         return await handleDkkdScan(request, url, env, corsHeaders);
       }
 
-      // Route 7: Tải trung gian file PDF Bố cáo Điện tử ĐKKD (trích SĐT & Email ở trình duyệt)
+      // Route 7: Tải trung gian file PDF Bố cáo Điện tử ĐKKD (chỉ Quản trị chính)
       if (pathname === '/api/dkkd-pdf' && (request.method === 'GET' || request.method === 'POST')) {
+        const authErr = await requirePrimaryAdminAccess(request, env, corsHeaders);
+        if (authErr) return authErr;
         return await handleDkkdPdf(request, url, env, corsHeaders);
       }
 
-      // Route 8: Đọc Kho đệm Bố cáo ĐKKD gom ngầm 24/7 (Cloudflare Cron + KV Rolling Buffer)
+      // Route 8: Đọc Kho đệm Bố cáo ĐKKD gom ngầm 24/7 (chỉ Quản trị chính)
       if (pathname === '/api/dkkd-buffer' && request.method === 'GET') {
+        const authErr = await requirePrimaryAdminAccess(request, env, corsHeaders);
+        if (authErr) return authErr;
         return await handleDkkdBuffer(url, env, corsHeaders);
       }
 
-      // Route 9: Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Server vào Kho đệm 24/7 (để kiểm thử hoặc làm mới tức thì)
+      // Route 9: Kích hoạt ngay 1 lượt gom ngầm 7 TAB trên Server (chỉ Quản trị chính)
       if (pathname === '/api/dkkd-cron-run' && request.method === 'POST') {
+        const authErr = await requirePrimaryAdminAccess(request, env, corsHeaders);
+        if (authErr) return authErr;
         return await handleDkkdCronRun(request, env, corsHeaders);
       }
 
-      // Route 10: Đọc PDF Bố cáo dạng ảnh scan bằng Vision AI 3 tầng (Workers AI -> Groq -> Gemini)
+      // Route 10: Đọc PDF Bố cáo dạng ảnh scan bằng Vision AI 3 tầng (chỉ Quản trị chính)
       if (pathname === '/api/dkkd-pdf-ocr' && request.method === 'POST') {
+        const authErr = await requirePrimaryAdminAccess(request, env, corsHeaders);
+        if (authErr) return authErr;
         return await handleDkkdPdfOcr(request, env, corsHeaders);
       }
 
@@ -215,11 +229,15 @@ export default {
 
       // Route 12: Tra cứu 1 MST siêu tốc từ Kho Cloudflare D1 (1 row read, tách quyền SĐT/Email phía máy chủ)
       if (pathname === '/api/d1-lookup' && request.method === 'GET') {
+        const limited = checkPublicRateLimit(request, 'd1-lookup', 120, 60_000, corsHeaders);
+        if (limited) return limited;
         return await handleD1Lookup(request, url, env, corsHeaders);
       }
 
       // Route 13: Tra cứu lô tối đa 80 MST từ Kho Cloudflare D1 (tách quyền SĐT/Email phía máy chủ)
       if (pathname === '/api/d1-batch' && request.method === 'POST') {
+        const limited = checkPublicRateLimit(request, 'd1-batch', 45, 60_000, corsHeaders);
+        if (limited) return limited;
         return await handleD1Batch(request, env, corsHeaders);
       }
 
@@ -235,6 +253,8 @@ export default {
 
       // Route 16: Làm mới & đồng bộ D1 xác thực hoàn toàn phía máy chủ (dùng cho cả khách chưa đăng nhập — không nhận dữ liệu tin cậy từ client)
       if (pathname === '/api/d1-refresh' && request.method === 'POST') {
+        const limited = checkPublicRateLimit(request, 'd1-refresh', 20, 60_000, corsHeaders);
+        if (limited) return limited;
         return await handleD1Refresh(request, env, corsHeaders);
       }
 
@@ -308,6 +328,8 @@ function buildCorsHeaders(request, env) {
   })();
   const isAuthAwareRequest =
     pathname.startsWith('/api/d1-') ||
+    pathname.startsWith('/api/dkkd-') ||
+    pathname === '/api/enrich-company' ||
     Boolean(request.headers.get('Authorization')) ||
     /\bauthorization\b/i.test(request.headers.get('Access-Control-Request-Headers') || '');
 
@@ -341,6 +363,77 @@ function buildCorsHeaders(request, env) {
     headers['Access-Control-Allow-Origin'] = allowOrigin;
   }
   return headers;
+}
+
+/* ============================================================================
+ * GIỚI HẠN TẦN SUẤT THEO IP & XÁC THỰC QUẢN TRỊ CHÍNH (24/7 PRODUCTION GUARD)
+ * ========================================================================== */
+
+const PUBLIC_RATE_LIMIT_BUCKETS = new Map();
+const RATE_LIMIT_MAX_KEYS = 2000;
+
+function getClientIpForRateLimit(request) {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim() ||
+    'unknown'
+  );
+}
+
+function checkPublicRateLimit(request, bucketName, maxRequests, windowMs, corsHeaders) {
+  const now = Date.now();
+  if (PUBLIC_RATE_LIMIT_BUCKETS.size > RATE_LIMIT_MAX_KEYS) {
+    for (const [k, v] of PUBLIC_RATE_LIMIT_BUCKETS.entries()) {
+      if (now >= v.resetAt) {
+        PUBLIC_RATE_LIMIT_BUCKETS.delete(k);
+      }
+    }
+    if (PUBLIC_RATE_LIMIT_BUCKETS.size > RATE_LIMIT_MAX_KEYS) {
+      PUBLIC_RATE_LIMIT_BUCKETS.clear();
+    }
+  }
+
+  const ip = getClientIpForRateLimit(request);
+  const key = `${bucketName}:${ip}`;
+  const entry = PUBLIC_RATE_LIMIT_BUCKETS.get(key);
+
+  if (!entry || now >= entry.resetAt) {
+    PUBLIC_RATE_LIMIT_BUCKETS.set(key, { count: 1, resetAt: now + windowMs });
+    return null;
+  }
+
+  if (entry.count >= maxRequests) {
+    const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    return jsonResponse(
+      {
+        ok: false,
+        error: `Bạn đang gửi quá nhiều yêu cầu. Vui lòng thử lại sau ${retryAfterSec} giây.`,
+      },
+      429,
+      {
+        ...corsHeaders,
+        'Retry-After': String(retryAfterSec),
+      },
+    );
+  }
+
+  entry.count += 1;
+  return null;
+}
+
+async function requirePrimaryAdminAccess(request, env, corsHeaders) {
+  const access = await resolveD1CallerAccess(request, env);
+  if (!access.authenticated || !access.isPrimaryAdmin) {
+    return jsonResponse(
+      {
+        ok: false,
+        error: 'Chức năng này chỉ dành cho tài khoản Quản trị chính đã đăng nhập.',
+      },
+      403,
+      corsHeaders,
+    );
+  }
+  return null;
 }
 
 function jsonResponse(payload, status, corsHeaders) {
@@ -2966,61 +3059,281 @@ async function enrichFromTratencongty(cleanMst) {
   }
 }
 
-async function handleEnrichCompany(url, env, ctx, corsHeaders) {
+const DOANHNGHIEPBIZ_ORIGIN = 'https://doanhnghiep.biz';
+
+function isAllowedDoanhNghiepBizUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname === 'doanhnghiep.biz' || parsed.hostname === 'www.doanhnghiep.biz')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractSchemaItemprop(html, propName) {
+  const escaped = propName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rx = new RegExp(
+    `itemprop=["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/(?:span|td|th|a|h1|h2|div|p)>`,
+    'i',
+  );
+  const m = html.match(rx);
+  if (!m || !m[1]) return '';
+  return cleanHtmlText(m[1]).replace(/\s+/g, ' ').trim();
+}
+
+function normalizeEnrichedDateString(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const dmy = s.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+  if (dmy) {
+    return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
+  }
+  const ymd = s.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if (ymd) {
+    return `${ymd[3].padStart(2, '0')}/${ymd[2].padStart(2, '0')}/${ymd[1]}`;
+  }
+  return '';
+}
+
+async function enrichFromDoanhNghiepBiz(cleanMst) {
+  try {
+    const searchUrl = `${DOANHNGHIEPBIZ_ORIGIN}/tim-kiem/?timkiem=${encodeURIComponent(cleanMst)}`;
+    const searchRes = await fetchWithTimeout(
+      searchUrl,
+      {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_UA,
+          'Accept-Language': 'vi-VN,vi;q=0.9',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      },
+      4500,
+    );
+    if (!searchRes.ok) return null;
+
+    const searchHtml = await searchRes.text();
+    if (isCloudflareChallengeHtml(searchHtml, searchRes.status)) return null;
+
+    const escapedMst = cleanMst.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const isBranchMst = cleanMst.includes('-');
+    // Nếu tra MST 10 số thì không khớp nhầm chi nhánh dạng 0312494555-001-...
+    const slugPattern = isBranchMst
+      ? new RegExp(`href=["'](\\/${escapedMst}-[a-z0-9-]+)["']`, 'i')
+      : new RegExp(`href=["'](\\/${escapedMst}-(?!\\d{3}(?:-|["']))[a-z0-9-]+)["']`, 'i');
+
+    const linkMatch = searchHtml.match(slugPattern);
+    if (!linkMatch || !linkMatch[1]) {
+      return null;
+    }
+
+    const detailUrl = new URL(linkMatch[1], DOANHNGHIEPBIZ_ORIGIN).toString();
+    if (!isAllowedDoanhNghiepBizUrl(detailUrl)) {
+      return null;
+    }
+
+    // Dự phòng nhanh từ thẻ tìm kiếm phòng khi trang chi tiết chậm
+    const cardIdx = searchHtml.indexOf(linkMatch[1]);
+    const cardSnippet =
+      cardIdx >= 0 ? cleanHtmlText(searchHtml.slice(cardIdx, cardIdx + 1200)) : '';
+    const cardRepMatch = cardSnippet.match(
+      /Người đại diện\s*:\s*([^:]{2,80}?)(?=\s+(?:Ngày hoạt động|Địa chỉ|Mã số thuế|Tình trạng|$))/i,
+    );
+    const cardDateMatch = cardSnippet.match(
+      /Ngày hoạt động\s*:\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})/i,
+    );
+
+    let detailHtml = '';
+    try {
+      const detailRes = await fetchWithTimeout(
+        detailUrl,
+        {
+          method: 'GET',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            'Accept-Language': 'vi-VN,vi;q=0.9',
+            Referer: searchUrl,
+          },
+        },
+        4500,
+      );
+      if (detailRes.ok) {
+        const html = await detailRes.text();
+        if (!isCloudflareChallengeHtml(html, detailRes.status)) {
+          detailHtml = html;
+        }
+      }
+    } catch {
+      detailHtml = '';
+    }
+
+    if (!detailHtml) {
+      const fallbackRep = cardRepMatch ? cardRepMatch[1].replace(/\s+/g, ' ').trim() : '';
+      const fallbackDate = normalizeEnrichedDateString(cardDateMatch ? cardDateMatch[1] : '');
+      if (!fallbackRep && !fallbackDate) return null;
+      return {
+        tenChinhThuc: '',
+        tenQuocTe: '',
+        tenVietTat: '',
+        nguoiDaiDien: fallbackRep,
+        diaChi: '',
+        ngayDangKy: fallbackDate,
+        loaiHinh: '',
+        coQuanThue: '',
+        tinhTrangGoc: '',
+        nganhNgheChinh: '',
+        soDienThoai: '',
+        email: '',
+      };
+    }
+
+    const ownerRow = detailHtml.match(/<tr[^>]+itemprop=["']Owner["'][^>]*>([\s\S]*?)<\/tr>/i);
+    const ownerSpan = ownerRow
+      ? ownerRow[1].match(/<span[^>]+itemprop=["']Owner["'][^>]*>([\s\S]*?)<\/span>/i)
+      : null;
+    const rawOwner = ownerSpan
+      ? cleanHtmlText(ownerSpan[1]).replace(/\s+/g, ' ').trim()
+      : extractSchemaItemprop(detailHtml, 'Owner');
+    const nguoiDaiDien =
+      rawOwner && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawOwner)
+        ? rawOwner.slice(0, 120)
+        : cardRepMatch
+          ? cardRepMatch[1].replace(/\s+/g, ' ').trim()
+          : '';
+
+    const rawName = extractSchemaItemprop(detailHtml, 'name');
+    const rawAltName = extractSchemaItemprop(detailHtml, 'alternateName');
+    const rawAddress = extractSchemaItemprop(detailHtml, 'address');
+    const rawStatus = extractSchemaItemprop(detailHtml, 'Status');
+    const rawClass = extractSchemaItemprop(detailHtml, 'BusinessClass');
+    const rawLine = extractSchemaItemprop(detailHtml, 'BusinessLine');
+    const rawPhone = extractSchemaItemprop(detailHtml, 'Phone');
+    const rawIncDate =
+      extractSchemaItemprop(detailHtml, 'IncorporatedDate') ||
+      extractSchemaItemprop(detailHtml, 'StartDate') ||
+      (cardDateMatch ? cardDateMatch[1] : '');
+
+    const emailMatch = detailHtml.match(
+      /mailto:([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i,
+    );
+    const candidateEmail =
+      emailMatch && !/doanhnghiep\.biz|example\.com/i.test(emailMatch[1]) ? emailMatch[1] : '';
+
+    return {
+      tenChinhThuc: rawName.slice(0, 260),
+      tenQuocTe: rawAltName.slice(0, 240),
+      tenVietTat: '',
+      nguoiDaiDien,
+      diaChi: rawAddress.slice(0, 400),
+      ngayDangKy: normalizeEnrichedDateString(rawIncDate),
+      loaiHinh: rawClass.slice(0, 120),
+      coQuanThue: '',
+      tinhTrangGoc:
+        rawStatus && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawStatus)
+          ? rawStatus.slice(0, 180)
+          : '',
+      nganhNgheChinh:
+        rawLine && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawLine)
+          ? rawLine.slice(0, 300)
+          : '',
+      soDienThoai: sanitizeEnrichedPhone(rawPhone),
+      email: sanitizeEnrichedEmail(candidateEmail),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function handleEnrichCompany(request, url, env, ctx, corsHeaders) {
   const rawMst = (url.searchParams.get('mst') || '').trim();
   const cleanMst = normalizeMstInput(rawMst);
   if (!cleanMst) {
     return jsonResponse({ ok: false, error: 'Thiếu tham số mst hợp lệ.' }, 400, corsHeaders);
   }
 
-  const [ttcSettled, mstSettled] = await Promise.allSettled([
-    enrichFromTratencongty(cleanMst),
-    enrichFromMasothue(cleanMst),
+  const [access, dnBizSettled, ttcSettled, mstSettled] = await Promise.all([
+    resolveD1CallerAccess(request, env),
+    enrichFromDoanhNghiepBiz(cleanMst).then(
+      (value) => ({ status: 'fulfilled', value }),
+      () => ({ status: 'rejected', value: null }),
+    ),
+    enrichFromTratencongty(cleanMst).then(
+      (value) => ({ status: 'fulfilled', value }),
+      () => ({ status: 'rejected', value: null }),
+    ),
+    enrichFromMasothue(cleanMst).then(
+      (value) => ({ status: 'fulfilled', value }),
+      () => ({ status: 'rejected', value: null }),
+    ),
   ]);
 
+  const dnBiz = dnBizSettled.status === 'fulfilled' ? dnBizSettled.value : null;
   const ttc = ttcSettled.status === 'fulfilled' ? ttcSettled.value : null;
   const mstSite = mstSettled.status === 'fulfilled' ? mstSettled.value : null;
 
   const sources = [];
+  if (dnBiz) sources.push('doanhnghiep.biz');
   if (ttc) sources.push('tratencongty');
   if (mstSite) sources.push('masothue');
 
-  const payload = {
-    ok: true,
-    sources,
-    tenChinhThuc: mstSite?.tenChinhThuc || '',
-    tenQuocTe: mstSite?.tenQuocTe || '',
-    tenVietTat: mstSite?.tenVietTat || '',
-    nguoiDaiDien: ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || '',
-    diaChi: ttc?.diaChi || mstSite?.diaChi || '',
-    ngayDangKy: ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
-    loaiHinh: ttc?.loaiHinh || mstSite?.loaiHinh || '',
-    coQuanThue: mstSite?.coQuanThue || '',
-    tinhTrangGoc: mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
-    nganhNgheChinh: mstSite?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
-    soDienThoai: ttc?.soDienThoai || mstSite?.soDienThoai || '',
-    soDienThoaiImg: ttc?.soDienThoaiImg || '',
-    email: ttc?.email || mstSite?.email || '',
-    emailImg: ttc?.emailImg || '',
+  const fullPhone = dnBiz?.soDienThoai || ttc?.soDienThoai || mstSite?.soDienThoai || '';
+  const fullEmail = dnBiz?.email || ttc?.email || mstSite?.email || '';
+
+  const fullRecord = {
+    tenChinhThuc: mstSite?.tenChinhThuc || dnBiz?.tenChinhThuc || '',
+    tenQuocTe: mstSite?.tenQuocTe || dnBiz?.tenQuocTe || '',
+    tenVietTat: mstSite?.tenVietTat || dnBiz?.tenVietTat || '',
+    nguoiDaiDien: dnBiz?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || '',
+    diaChi: dnBiz?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
+    ngayDangKy: dnBiz?.ngayDangKy || ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
+    loaiHinh: dnBiz?.loaiHinh || ttc?.loaiHinh || mstSite?.loaiHinh || '',
+    coQuanThue: mstSite?.coQuanThue || dnBiz?.coQuanThue || '',
+    tinhTrangGoc: mstSite?.tinhTrangGoc || dnBiz?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
+    nganhNgheChinh: mstSite?.nganhNgheChinh || dnBiz?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
+    soDienThoai: fullPhone,
+    email: fullEmail,
   };
 
   if (sources.length > 0) {
     scheduleD1AutoUpsert(ctx, env, [
       {
         mst: cleanMst,
-        ten: payload.tenChinhThuc,
-        diaChi: payload.diaChi,
-        daiDien: payload.nguoiDaiDien,
-        tinhTrang: payload.tinhTrangGoc,
-        loaiHinh: payload.loaiHinh,
-        ngayDk: payload.ngayDangKy,
-        nganhNghe: payload.nganhNgheChinh,
-        coQuanThue: payload.coQuanThue,
-        email: payload.email,
-        phone: payload.soDienThoai,
+        ten: fullRecord.tenChinhThuc,
+        diaChi: fullRecord.diaChi,
+        daiDien: fullRecord.nguoiDaiDien,
+        tinhTrang: fullRecord.tinhTrangGoc,
+        loaiHinh: fullRecord.loaiHinh,
+        ngayDk: fullRecord.ngayDangKy,
+        nganhNghe: fullRecord.nganhNgheChinh,
+        coQuanThue: fullRecord.coQuanThue,
+        email: fullRecord.email,
+        phone: fullRecord.soDienThoai,
       },
     ]);
   }
+
+  // Zero-Trust RBAC: chỉ trả SĐT/Email về trình duyệt nếu tài khoản được cấp quyền tương ứng
+  const payload = {
+    ok: true,
+    sources,
+    tenChinhThuc: fullRecord.tenChinhThuc,
+    tenQuocTe: fullRecord.tenQuocTe,
+    tenVietTat: fullRecord.tenVietTat,
+    nguoiDaiDien: fullRecord.nguoiDaiDien,
+    diaChi: fullRecord.diaChi,
+    ngayDangKy: fullRecord.ngayDangKy,
+    loaiHinh: fullRecord.loaiHinh,
+    coQuanThue: fullRecord.coQuanThue,
+    tinhTrangGoc: fullRecord.tinhTrangGoc,
+    nganhNgheChinh: fullRecord.nganhNgheChinh,
+    soDienThoai: access.canViewPhone ? fullPhone : '',
+    soDienThoaiImg: access.canViewPhone ? ttc?.soDienThoaiImg || '' : '',
+    email: access.canViewEmail ? fullEmail : '',
+    emailImg: access.canViewEmail ? ttc?.emailImg || '' : '',
+  };
 
   return jsonResponse(payload, 200, corsHeaders);
 }
@@ -7361,53 +7674,59 @@ async function fetchServerVerifiedBusinessForD1(mst, env, allowGdtFallback = tru
     }
   }
 
+  let dnBiz = null;
   let ttc = null;
   let mstSite = null;
 
-  // Bổ sung hồ sơ chi tiết (đại diện, ngành nghề, ngày ĐK, liên hệ công khai) nếu còn thiếu
-  if (!isPersonal && !gdt && (!vq || !es || !es.nguoiDaiDien || !vq.tinhTrangGoc)) {
-    const [ttcSettled, mstSettled] = await Promise.allSettled([
+  // Bổ sung hồ sơ chi tiết (đại diện, ngày ĐK, loại hình, ngành nghề, liên hệ công khai) nếu còn thiếu
+  const needsProfileEnrich =
+    !isPersonal &&
+    (!gdt?.nguoiDaiDien || !es?.ngayDangKy || !vq?.tinhTrangGoc);
+  if (needsProfileEnrich) {
+    const [dnBizSettled, ttcSettled, mstSettled] = await Promise.allSettled([
+      enrichFromDoanhNghiepBiz(mst),
       enrichFromTratencongty(mst),
       enrichFromMasothue(mst),
     ]);
+    dnBiz = dnBizSettled.status === 'fulfilled' ? dnBizSettled.value : null;
     ttc = ttcSettled.status === 'fulfilled' ? ttcSettled.value : null;
     mstSite = mstSettled.status === 'fulfilled' ? mstSettled.value : null;
   }
 
   const ten = cleanD1String(
-    gdt?.tenChinhThuc || vq?.tenChinhThuc || es?.tenChinhThuc || mstSite?.tenChinhThuc || '',
+    gdt?.tenChinhThuc || vq?.tenChinhThuc || es?.tenChinhThuc || mstSite?.tenChinhThuc || dnBiz?.tenChinhThuc || '',
     280,
   );
   const diaChi = cleanD1String(
-    gdt?.diaChi || vq?.diaChi || es?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
+    gdt?.diaChi || vq?.diaChi || es?.diaChi || dnBiz?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
     420,
   );
   const daiDien = cleanD1String(
-    gdt?.nguoiDaiDien || es?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || vq?.nguoiDaiDien || '',
+    gdt?.nguoiDaiDien || es?.nguoiDaiDien || dnBiz?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || vq?.nguoiDaiDien || '',
     140,
   );
   const tinhTrang = cleanD1String(
-    gdt?.tinhTrangGoc || vq?.tinhTrangGoc || es?.tinhTrangGoc || mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
+    gdt?.tinhTrangGoc || vq?.tinhTrangGoc || es?.tinhTrangGoc || mstSite?.tinhTrangGoc || dnBiz?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
     180,
   );
   const loaiHinh = cleanD1String(
-    ttc?.loaiHinh || mstSite?.loaiHinh || es?.loaiHinh || '',
+    dnBiz?.loaiHinh || ttc?.loaiHinh || mstSite?.loaiHinh || es?.loaiHinh || '',
     110,
   );
   const ngayDk = cleanD1String(
-    es?.ngayDangKy || ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
+    es?.ngayDangKy || dnBiz?.ngayDangKy || ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
     32,
   );
   const nganhNghe = cleanD1String(
-    mstSite?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
+    mstSite?.nganhNgheChinh || dnBiz?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
     240,
   );
   const coQuanThue = cleanD1String(
     gdt?.coQuanThue || mstSite?.coQuanThue || vq?.coQuanThue || es?.coQuanThue || '',
     160,
   );
-  const email = normalizeD1Email(ttc?.email || mstSite?.email || '');
-  const phone = normalizeD1Phone(ttc?.soDienThoai || mstSite?.soDienThoai || '');
+  const email = normalizeD1Email(dnBiz?.email || ttc?.email || mstSite?.email || '');
+  const phone = normalizeD1Phone(dnBiz?.soDienThoai || ttc?.soDienThoai || mstSite?.soDienThoai || '');
 
   if (!ten && !diaChi && !tinhTrang) {
     return null;
@@ -7469,7 +7788,7 @@ async function handleD1Refresh(request, env, corsHeaders) {
   try {
     const placeholders = uniqueMsts.map(() => '?').join(',');
     const res = await env.MST_D1.prepare(
-      `SELECT mst, ten, dia_chi, tinh_trang, updated_at FROM businesses WHERE mst IN (${placeholders})`,
+      `SELECT mst, ten, dia_chi, dai_dien, tinh_trang, ngay_dk, updated_at FROM businesses WHERE mst IN (${placeholders})`,
     )
       .bind(...uniqueMsts)
       .all();
@@ -7489,9 +7808,13 @@ async function handleD1Refresh(request, env, corsHeaders) {
       mstsToRefresh.push(mst);
       continue;
     }
+    const isPersonal = mst.replace(/\D/g, '').length === 12;
     const hasCoreFields =
       Boolean(String(cur.ten || '').trim()) &&
-      Boolean(String(cur.tinh_trang || '').trim());
+      Boolean(String(cur.tinh_trang || '').trim()) &&
+      (isPersonal ||
+        (Boolean(String(cur.dai_dien || '').trim()) &&
+          Boolean(String(cur.ngay_dk || '').trim())));
     const isFresh = hasCoreFields && !isD1TimestampOlderThanDays(cur.updated_at, 7);
     if (isFresh) {
       skippedFresh += 1;

@@ -11,14 +11,13 @@ import type {
   TaxLookupResult,
 } from '../types';
 import { db, saveCachedResult, stripSensitiveContacts, type MstCacheRecord } from './db';
-import { saveCloudCachedMst } from './cloudSyncService';
 import { saveCompanyContact } from './contactDirectoryService';
 import { queueBusinessSyncToD1, taxResultToD1SyncRow } from './d1DirectoryService';
 import { isValidContactEmail, isValidContactPhone } from '../utils/contactMasker';
 
 /**
  * Lớp kho dữ liệu tập trung cho Module ĐKKD & Kho Cơ sở dữ liệu MST.
- * Mọi thao tác đọc/ghi giữa Dexie IndexedDB, Cloud mstCache và kho liên hệ bảo mật Firestore đi qua đây.
+ * Mọi thao tác đọc/ghi giữa Dexie IndexedDB, Kho Cloudflare D1 và kho liên hệ bảo mật Firestore đi qua đây.
  */
 
 export async function getMstCacheRecord(mst: string): Promise<MstCacheRecord | undefined> {
@@ -84,13 +83,6 @@ export async function upsertMstFromDkkd(
   // Tự động đồng bộ doanh nghiệp mới/cập nhật từ Bố cáo ĐKKD lên Kho Cloudflare D1
   if (sanitized.ok && sanitized.found) {
     queueBusinessSyncToD1(taxResultToD1SyncRow(sanitized));
-  }
-
-  // Đồng bộ tự động lên kho Cloud mstCache & Kho DB MST dùng chung (/publicMstDirectory) trên Firebase khi đã đăng nhập
-  if (params.cloudUserId && sanitized.ok) {
-    void saveCloudCachedMst(params.cloudUserId, params.mst, sanitized).catch(() => {
-      // Không chặn luồng cục bộ nếu kết nối đám mây tạm thời yếu
-    });
   }
 
   const saved = (await db.mstCache.get(params.mst)) as MstCacheRecord;

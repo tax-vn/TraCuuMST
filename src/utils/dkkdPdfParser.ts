@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { DkkdPdfExtractResult, DkkdTabId } from '../types';
 import { isValidContactEmail, isValidContactPhone } from './contactMasker';
+import { auth } from '../services/firebase';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -334,12 +335,22 @@ async function requestWorkerPdfVisionOcr(params: {
   const timer = setTimeout(() => controller.abort(), 28000);
 
   try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } catch {
+      // Bỏ qua nếu chưa đăng nhập
+    }
+
     const res = await fetch(`${cleanBase}/api/dkkd-pdf-ocr`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers,
       body: JSON.stringify({
         images: params.images.slice(0, 2),
         mst: params.mst || '',

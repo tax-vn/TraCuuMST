@@ -27,19 +27,12 @@ import {
   type LookupProgress,
   type RiskLevel,
 } from '../types';
-import { bulkMergeCachedResults, saveCachedResult, type MstCacheRecord } from '../services/db';
+import { saveCachedResult, type MstCacheRecord } from '../services/db';
 import {
   deleteMstCacheRecords,
   listAllMstCacheRecords,
 } from '../services/dkkdRepository';
-import {
-  backfillLocalCacheToPublicDirectory,
-  deletePublicMstRecords,
-  getPublicMstRecord,
-  pullPublicMstDirectory,
-  saveCloudCachedMst,
-} from '../services/cloudSyncService';
-import { fetchTaxLookup } from '../services/taxApiClient';
+import { enrichBusinessProfileIfMissing, fetchTaxLookup } from '../services/taxApiClient';
 import {
   isD1HitStale,
   lookupMstFromD1,
@@ -154,28 +147,12 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     try {
       const localList = await listAllMstCacheRecords();
       setRecords(localList);
-
-      // 1. Tải đầy đủ dữ liệu thật từ Kho DB MST dùng chung (/publicMstDirectory — phân trang con trỏ, không giới hạn 100)
-      const publicEntries = await pullPublicMstDirectory(2000);
-      if (publicEntries.length > 0) {
-        const mergedCount = await bulkMergeCachedResults(publicEntries);
-        if (mergedCount > 0) {
-          const refreshed = await listAllMstCacheRecords();
-          setRecords(refreshed);
-        }
-      }
-
-      // 2. Nếu đã đăng nhập: tự đối chiếu và đẩy bù mọi MST thật còn thiếu/mới hơn từ máy lên Kho DB dùng chung
-      // để tài khoản chưa đăng nhập & thiết bị khác luôn thấy đúng cùng số liệu
-      if (userId && localList.length > 0) {
-        void backfillLocalCacheToPublicDirectory(userId, localList, publicEntries).catch(() => {});
-      }
     } catch {
       onNotify('err', 'Không thể đọc Kho Cơ sở dữ liệu MST.');
     } finally {
       setLoading(false);
     }
-  }, [onNotify, userId]);
+  }, [onNotify]);
 
   useEffect(() => {
     void loadRecords();
@@ -205,11 +182,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
           staleD1Fallback = d1Hit;
         }
       }
-      // 2. Nếu D1 chưa gắn hoặc chưa có -> tìm trên Kho DB MST dùng chung trên Firestore
-      if (!res && !staleD1Fallback) {
-        res = await getPublicMstRecord(v.mstChuan, settings.provider, 30);
-      }
-      // 3. Nếu chưa có hoặc bản ghi D1 đã quá hạn làm mới -> tra trực tiếp API thật và cập nhật ngược vào D1
+      // 2. Nếu chưa có hoặc bản ghi D1 đã quá hạn làm mới -> tra trực tiếp API thật và cập nhật ngược vào D1
       if (!res) {
         try {
           const fresh = await fetchTaxLookup({
@@ -232,12 +205,22 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
       }
 
       if (res && res.ok) {
+        if (usedFreshD1Hit && res.found && v.entityType === 'dn' && (!res.nguoiDaiDien || !res.ngayDangKy)) {
+          const { result: enrichedRes, enriched } = await enrichBusinessProfileIfMissing(
+            res,
+            v.entityType,
+            v.mstChuan,
+            settings,
+          ).catch(() => ({ result: res!, enriched: false }));
+          if (enriched) {
+            res = enrichedRes;
+            usedFreshD1Hit = false;
+          }
+        }
+
         await saveCachedResult(v.mstChuan, res).catch(() => {});
         if (!usedFreshD1Hit && res.found) {
           queueBusinessSyncToD1(taxResultToD1SyncRow(res), settings);
-        }
-        if (userId) {
-          void saveCloudCachedMst(userId, v.mstChuan, res).catch(() => {});
         }
         const refreshed = await listAllMstCacheRecords();
         setRecords(refreshed);
@@ -257,12 +240,7 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     }
   };
 
-  // Nạp danh bạ Email & SĐT bảo mật cho các MST trong Kho DB
-  useEffect(() => {
-    if (records.length === 0) return;
-    const msts = records.map((r) => r.mst).filter(Boolean);
-    onRequestLoadContacts(msts);
-  }, [records, onRequestLoadContacts]);
+  // Chỉ nạp danh bạ Email & SĐT bảo mật cho trang đang hiển thị để tiết kiệm tối đa lượt đọc Firestore
 
   // KPI tổng quan Kho DB
   const kpi = useMemo(() => {
@@ -338,6 +316,12 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     return filteredRecords.slice(start, start + pageSize);
   }, [filteredRecords, currentPage, pageSize]);
 
+  useEffect(() => {
+    if (paginatedRecords.length === 0) return;
+    const msts = paginatedRecords.map((r) => r.mst).filter(Boolean);
+    onRequestLoadContacts(msts);
+  }, [paginatedRecords, onRequestLoadContacts]);
+
   const allOnPageSelected =
     paginatedRecords.length > 0 &&
     paginatedRecords.every((r) => selectedMsts.has(r.mst));
@@ -399,13 +383,10 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     const list = Array.from(selectedMsts);
     if (list.length === 0) return;
     await deleteMstCacheRecords(list);
-    if (permissions.isPrimaryAdmin) {
-      await deletePublicMstRecords(list).catch(() => 0);
-    }
     setSelectedMsts(new Set());
     setConfirmDeleteSelected(false);
     await loadRecords();
-    onNotify('ok', `Đã xóa ${list.length} bản ghi khỏi Kho Cơ sở dữ liệu MST.`);
+    onNotify('ok', `Đã xóa ${list.length} bản ghi khỏi Kho Cơ sở dữ liệu MST trên máy.`);
   };
 
   // Xuất Excel toàn bộ Kho DB (ép kiểu Text '@' giữ số 0 đầu + tuân thủ RBAC)

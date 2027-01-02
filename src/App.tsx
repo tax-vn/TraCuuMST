@@ -42,12 +42,12 @@ import {
   readSpreadsheetFile,
 } from './utils/excelParser';
 import {
+  enrichBusinessProfileIfMissing,
   fetchTaxLookup,
   loadAppSettings,
   saveAppSettings,
 } from './services/taxApiClient';
 import {
-  bulkMergeCachedResults,
   getSmartCachedResult,
   purgeDemoRecordsFromIndexedDb,
   saveCachedResult,
@@ -55,19 +55,12 @@ import {
   type LookupSessionRecord,
   type MstCacheRecord,
 } from './services/db';
-import { getMstCacheRecord, listAllMstCacheRecords } from './services/dkkdRepository';
+import { getMstCacheRecord } from './services/dkkdRepository';
 import { LookupQueueEngine } from './services/lookupQueue';
 import { useFirebaseAuth } from './contexts/FirebaseAuthContext';
 import {
-  backfillLocalCacheToPublicDirectory,
-  getCloudCachedMst,
-  getPublicMstRecord,
   loadCloudSettings,
-  pullPublicMstDirectory,
-  saveCloudCachedMst,
-  saveCloudLookupSession,
   saveCloudSettings,
-  savePublicMstRecord,
 } from './services/cloudSyncService';
 import {
   fetchCompanyEmailsByMsts,
@@ -326,21 +319,6 @@ export default function App() {
         });
     }
 
-    // Đồng bộ 2 chiều đầy đủ giữa IndexedDB cục bộ và Kho DB MST dùng chung (/publicMstDirectory)
-    void Promise.all([listAllMstCacheRecords(), pullPublicMstDirectory(2000)])
-      .then(async ([localRecs, cloudEntries]) => {
-        if (cancelled) return;
-        const mergedDown =
-          cloudEntries.length > 0 ? await bulkMergeCachedResults(cloudEntries) : 0;
-        if (!cancelled && mergedDown > 0) {
-          setDbRefreshToken((n) => n + 1);
-        }
-        if (!cancelled && localRecs.length > 0) {
-          await backfillLocalCacheToPublicDirectory(user.uid, localRecs, cloudEntries);
-        }
-      })
-      .catch(() => {});
-
     return () => {
       cancelled = true;
     };
@@ -361,30 +339,56 @@ export default function App() {
     }
   }, [permissions.canViewPhone]);
 
-  // Tải lô Email & SĐT nội bộ từ Firestore theo danh sách MST đang hiển thị trên cả 3 tab (chỉ gọi khi được cấp quyền)
-  const uniqueRowMstKeyString = useMemo(() => {
-    const set = new Set<string>();
+  // Tải lô Email & SĐT bổ sung từ Firestore CHỈ cho các MST đã tra xong nhưng chưa có sẵn liên hệ từ D1/Enrich
+  const { pendingEmailLookupKey, pendingPhoneLookupKey } = useMemo(() => {
+    const hasEmailSet = new Set<string>();
+    const hasPhoneSet = new Set<string>();
+    const candidateEmailSet = new Set<string>();
+    const candidatePhoneSet = new Set<string>();
+
     for (const r of rows) {
-      if (r.mstChuan) set.add(r.mstChuan);
-      if (r.result?.mst) set.add(r.result.mst);
+      if (r.lookupState !== 'HOAN_THANH' || !r.result) continue;
+      const mst = r.result.mst || r.mstChuan;
+      if (!mst) continue;
+      if (r.result.email) {
+        hasEmailSet.add(mst);
+        if (r.mstChuan) hasEmailSet.add(r.mstChuan);
+      } else {
+        candidateEmailSet.add(mst);
+      }
+      if (r.result.soDienThoai) {
+        hasPhoneSet.add(mst);
+        if (r.mstChuan) hasPhoneSet.add(r.mstChuan);
+      } else {
+        candidatePhoneSet.add(mst);
+      }
     }
+
     for (const m of extraContactMsts) {
-      if (m) set.add(m);
+      if (!m) continue;
+      if (!hasEmailSet.has(m)) candidateEmailSet.add(m);
+      if (!hasPhoneSet.has(m)) candidatePhoneSet.add(m);
     }
-    return Array.from(set).sort().join(',');
+
+    return {
+      pendingEmailLookupKey: Array.from(candidateEmailSet).sort().join(','),
+      pendingPhoneLookupKey: Array.from(candidatePhoneSet).sort().join(','),
+    };
   }, [rows, extraContactMsts]);
 
   useEffect(() => {
     if (!authReady || !user) return;
     if (!permissions.canViewEmail && !permissions.canViewPhone) return;
-    if (!uniqueRowMstKeyString) return;
+    if (!pendingEmailLookupKey && !pendingPhoneLookupKey) return;
 
-    const allMsts = uniqueRowMstKeyString.split(',').filter(Boolean);
+    const emailCandidates = pendingEmailLookupKey ? pendingEmailLookupKey.split(',').filter(Boolean) : [];
+    const phoneCandidates = pendingPhoneLookupKey ? pendingPhoneLookupKey.split(',').filter(Boolean) : [];
+
     const missingEmails = permissions.canViewEmail
-      ? allMsts.filter((m) => !queriedEmailMstsRef.current.has(m))
+      ? emailCandidates.filter((m) => !queriedEmailMstsRef.current.has(m))
       : [];
     const missingPhones = permissions.canViewPhone
-      ? allMsts.filter((m) => !queriedPhoneMstsRef.current.has(m))
+      ? phoneCandidates.filter((m) => !queriedPhoneMstsRef.current.has(m))
       : [];
 
     if (missingEmails.length === 0 && missingPhones.length === 0) return;
@@ -428,7 +432,8 @@ export default function App() {
     user,
     permissions.canViewEmail,
     permissions.canViewPhone,
-    uniqueRowMstKeyString,
+    pendingEmailLookupKey,
+    pendingPhoneLookupKey,
   ]);
 
   const handleTriggerSignIn = useCallback(() => {
@@ -646,11 +651,6 @@ export default function App() {
     onRequestLoadContacts: handleRequestLoadContactsForMsts,
     onDatabaseChanged: () => {
       setDbRefreshToken((n) => n + 1);
-      if (user?.uid) {
-        void listAllMstCacheRecords()
-          .then((recs) => backfillLocalCacheToPublicDirectory(user.uid, recs))
-          .catch(() => {});
-      }
     },
     onNotify: showToast,
   });
@@ -673,12 +673,12 @@ export default function App() {
     (next: AppSettings) => {
       setSettings(next);
       saveAppSettings(next);
-      if (user) {
+      if (user && permissions.isPrimaryAdmin) {
         void saveCloudSettings(user.uid, next).catch(() => {});
       }
       showToast('ok', 'Đã lưu cấu hình Cloudflare Worker.');
     },
-    [showToast, user],
+    [permissions.isPrimaryAdmin, showToast, user],
   );
 
   const handleToggleLeadingZero = useCallback(
@@ -686,7 +686,7 @@ export default function App() {
       const next = { ...settings, suggestLeadingZero: value };
       setSettings(next);
       saveAppSettings(next);
-      if (user) {
+      if (user && permissions.isPrimaryAdmin) {
         void saveCloudSettings(user.uid, next).catch(() => {});
       }
 
@@ -707,7 +707,7 @@ export default function App() {
         );
       }
     },
-    [settings, showToast, user],
+    [permissions.isPrimaryAdmin, settings, showToast, user],
   );
 
   const handleChangeProvider = useCallback(
@@ -715,11 +715,11 @@ export default function App() {
       const next = { ...settings, provider };
       setSettings(next);
       saveAppSettings(next);
-      if (user) {
+      if (user && permissions.isPrimaryAdmin) {
         void saveCloudSettings(user.uid, next).catch(() => {});
       }
     },
-    [settings, user],
+    [permissions.isPrimaryAdmin, settings, user],
   );
 
   // Ánh xạ kết quả tra cứu cho toàn bộ các dòng có cùng lookupKey
@@ -845,16 +845,6 @@ export default function App() {
                 settings.provider,
                 latestRows,
               ).catch(() => {});
-
-              if (user) {
-                void saveCloudLookupSession(
-                  user.uid,
-                  sessionTitle,
-                  sessionSource,
-                  settings.provider,
-                  latestRows,
-                ).catch(() => {});
-              }
             }
 
             setDbRefreshToken((n) => n + 1);
@@ -981,36 +971,26 @@ export default function App() {
         }
       }
 
-      // Kiểm tra Kho Cơ sở dữ liệu MST dùng chung trên đám mây (hoạt động cả khi CHƯA đăng nhập)
-      if (!result && !staleD1Fallback) {
-        result = await getPublicMstRecord(
-          v.mstChuan,
-          settings.provider,
-          settings.cacheDays,
-        ).catch(() => null);
-        if (result) {
-          await saveCachedResult(v.mstChuan, result).catch(() => {});
-          setDbRefreshToken((n) => n + 1);
-        }
-      }
-
-      if (!result && !staleD1Fallback && user) {
-        result = await getCloudCachedMst(
-          user.uid,
-          v.mstChuan,
-          settings.provider,
-          settings.cacheDays,
-        ).catch(() => null);
-        if (result) {
-          await saveCachedResult(v.mstChuan, result).catch(() => {});
-          if (result.found) {
-            void savePublicMstRecord(user.uid, v.mstChuan, result);
-          }
-          setDbRefreshToken((n) => n + 1);
-        }
-      }
-
       let fromCache = Boolean(result);
+
+      if (
+        result &&
+        result.found &&
+        v.entityType === 'dn' &&
+        (!result.nguoiDaiDien || !result.ngayDangKy)
+      ) {
+        const { result: enrichedResult, enriched } = await enrichBusinessProfileIfMissing(
+          result,
+          v.entityType,
+          v.mstChuan,
+          settings,
+        ).catch(() => ({ result: result!, enriched: false }));
+        if (enriched) {
+          result = enrichedResult;
+          await saveCachedResult(v.mstChuan, result).catch(() => {});
+          setDbRefreshToken((n) => n + 1);
+        }
+      }
 
       if (!result) {
         try {
@@ -1028,9 +1008,6 @@ export default function App() {
           setDbRefreshToken((n) => n + 1);
           if (result.ok && result.found) {
             queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
-          }
-          if (user && result.ok) {
-            void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
           }
         } catch (liveErr) {
           // Nếu cổng thuế tạm nghẽn khi làm mới bản ghi cũ -> trả về bản ghi D1 sẵn có để không gián đoạn người dùng
@@ -1090,9 +1067,6 @@ export default function App() {
         setDbRefreshToken((n) => n + 1);
         if (fresh.ok && fresh.found) {
           queueBusinessSyncToD1(taxResultToD1SyncRow(fresh), settings);
-        }
-        if (user && fresh.ok) {
-          void saveCloudCachedMst(user.uid, targetRow.mstChuan, fresh).catch(() => {});
         }
         setSelectedDetailRow((current) =>
           current && current.lookupKey === targetRow.lookupKey
