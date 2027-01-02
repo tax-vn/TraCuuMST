@@ -13,6 +13,7 @@ import {
   isValidMstDocId,
   normalizeEmailKey,
 } from '../utils/contactMasker';
+import { queueBusinessSyncToD1 } from './d1DirectoryService';
 
 function clampStr(val: unknown, maxLen: number): string {
   const s = String(val ?? '').trim();
@@ -218,6 +219,12 @@ export async function saveCompanyContact(
 
     if (hasOps) {
       await batch.commit();
+      // Tự động đồng bộ SĐT/Email mới (sửa tay hoặc trích PDF ĐKKD) vào Kho Cloudflare D1
+      queueBusinessSyncToD1({
+        mst,
+        email: params.saveEmail && emailVal ? emailVal : undefined,
+        phone: params.savePhone && phoneVal ? phoneVal : undefined,
+      });
     }
     return output;
   } catch (error) {

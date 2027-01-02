@@ -12,7 +12,12 @@ import {
   savePublicMstRecord,
 } from './cloudSyncService';
 import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
-import { batchLookupMstsFromD1, type D1LookupHit } from './d1DirectoryService';
+import {
+  batchLookupMstsFromD1,
+  queueBusinessSyncToD1,
+  taxResultToD1SyncRow,
+  type D1LookupHit,
+} from './d1DirectoryService';
 
 export interface QueueTask {
   lookupKey: string;
@@ -277,11 +282,14 @@ export class LookupQueueEngine {
             signal,
           });
 
-          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Firestore + Kho DB dùng chung nếu đã đăng nhập
+          // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Kho D1 + Firestore nếu đã đăng nhập
           try {
             await saveCachedResult(nextTask.mstChuan, result);
           } catch {
             // Không chặn luồng chính nếu trình duyệt hạn chế IndexedDB
+          }
+          if (result.ok && result.found) {
+            queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
           }
           if (cloudUserId && result.ok) {
             void saveCloudCachedMst(cloudUserId, nextTask.mstChuan, result).catch(() => {});

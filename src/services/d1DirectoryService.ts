@@ -564,3 +564,190 @@ export async function importBusinessesToD1(params: {
     errorMessage: lastErrorMsg || undefined,
   };
 }
+
+/* ============================================================================
+ * TỰ ĐỘNG ĐỒNG BỘ DỮ LIỆU MỚI LÊN CLOUDFLARE D1 (/api/d1-sync — GOM LÔ, CHỐNG TRÙNG)
+ * ========================================================================== */
+
+let activeD1SyncSettings: AppSettings | null = null;
+const d1SyncBuffer = new Map<string, D1ImportRowInput>();
+let d1SyncFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let d1SyncInFlight = false;
+const d1SyncCooldownByBaseUrl = new Map<string, number>();
+let d1UnloadHookAttached = false;
+
+export function setActiveD1SyncSettings(settings: AppSettings): void {
+  activeD1SyncSettings = settings;
+}
+
+export function taxResultToD1SyncRow(result: TaxLookupResult): D1ImportRowInput | null {
+  if (!result || !result.ok || !result.found) return null;
+  const mst = String(result.mst || '').trim();
+  if (!mst) return null;
+  return {
+    mst,
+    ten: String(result.tenChinhThuc || '').trim() || undefined,
+    diaChi: String(result.diaChi || '').trim() || undefined,
+    daiDien: String(result.nguoiDaiDien || '').trim() || undefined,
+    tinhTrang: String(result.tinhTrangGoc || '').trim() || undefined,
+    loaiHinh: String(result.loaiHinh || '').trim() || undefined,
+    ngayDk: String(result.ngayDangKy || '').trim() || undefined,
+    nganhNghe: String(result.nganhNgheChinh || '').trim() || undefined,
+    coQuanThue: String(result.coQuanThue || '').trim() || undefined,
+    email: String(result.email || '').trim() || undefined,
+    phone: String(result.soDienThoai || '').trim() || undefined,
+    updatedAt: String(result.ngayThayDoiThongTin || '').trim() || new Date().toISOString().slice(0, 10),
+  };
+}
+
+function mergeQueuedD1Row(prev: D1ImportRowInput | undefined, next: D1ImportRowInput): D1ImportRowInput {
+  if (!prev) return { ...next };
+  return {
+    mst: next.mst,
+    ten: next.ten || prev.ten,
+    diaChi: next.diaChi || prev.diaChi,
+    daiDien: next.daiDien || prev.daiDien,
+    tinhTrang: next.tinhTrang || prev.tinhTrang,
+    loaiHinh: next.loaiHinh || prev.loaiHinh,
+    ngayDk: next.ngayDk || prev.ngayDk,
+    nganhNghe: next.nganhNghe || prev.nganhNghe,
+    coQuanThue: next.coQuanThue || prev.coQuanThue,
+    email: next.email || prev.email,
+    phone: next.phone || prev.phone,
+    updatedAt: next.updatedAt || prev.updatedAt,
+  };
+}
+
+function ensureD1UnloadFlushHook(): void {
+  if (d1UnloadHookAttached || typeof window === 'undefined') return;
+  d1UnloadHookAttached = true;
+  const onHide = () => {
+    if (d1SyncBuffer.size > 0) {
+      void flushD1AutoSyncNow();
+    }
+  };
+  window.addEventListener('pagehide', onHide);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') onHide();
+  });
+}
+
+/**
+ * Đẩy 1 bản ghi doanh nghiệp/liên hệ mới vào hàng đợi gom lô đồng bộ tự động lên Cloudflare D1.
+ * Tự gộp theo MST, tự hoãn 1.2 giây để gom nhiều bản ghi thành 1 request gọn nhẹ và giữ vững gói miễn phí 0 VNĐ.
+ */
+export function queueBusinessSyncToD1(
+  row: D1ImportRowInput | null | undefined,
+  settingsOverride?: AppSettings,
+): void {
+  if (settingsOverride) {
+    activeD1SyncSettings = settingsOverride;
+  }
+  if (!row || !row.mst) return;
+  const mst = String(row.mst).replace(/\s+/g, '').trim();
+  if (!mst) return;
+
+  // Bỏ qua nếu bản ghi hoàn toàn không có thông tin gì ngoài MST
+  const hasAnyField = Boolean(
+    row.ten ||
+      row.diaChi ||
+      row.daiDien ||
+      row.tinhTrang ||
+      row.loaiHinh ||
+      row.ngayDk ||
+      row.nganhNghe ||
+      row.coQuanThue ||
+      row.email ||
+      row.phone,
+  );
+  if (!hasAnyField) return;
+
+  // Chỉ xếp hàng khi đã đăng nhập (tránh gọi /api/d1-sync vô ích ở chế độ khách)
+  if (!auth.currentUser) return;
+
+  ensureD1UnloadFlushHook();
+  d1SyncBuffer.set(mst, mergeQueuedD1Row(d1SyncBuffer.get(mst), { ...row, mst }));
+
+  if (d1SyncBuffer.size >= 25) {
+    if (d1SyncFlushTimer) {
+      clearTimeout(d1SyncFlushTimer);
+      d1SyncFlushTimer = null;
+    }
+    void flushD1AutoSyncNow();
+    return;
+  }
+
+  if (!d1SyncFlushTimer) {
+    d1SyncFlushTimer = setTimeout(() => {
+      d1SyncFlushTimer = null;
+      void flushD1AutoSyncNow();
+    }, 1200);
+  }
+}
+
+export async function flushD1AutoSyncNow(settingsOverride?: AppSettings): Promise<void> {
+  if (settingsOverride) {
+    activeD1SyncSettings = settingsOverride;
+  }
+  if (d1SyncInFlight || d1SyncBuffer.size === 0 || !activeD1SyncSettings) return;
+
+  const { baseUrl } = resolveWorkerBaseUrl(activeD1SyncSettings);
+  if (!baseUrl || isD1TemporarilyUnavailable(baseUrl)) {
+    d1SyncBuffer.clear();
+    return;
+  }
+
+  const cooldownUntil = d1SyncCooldownByBaseUrl.get(baseUrl) || 0;
+  if (Date.now() < cooldownUntil) {
+    d1SyncBuffer.clear();
+    return;
+  }
+
+  const token = await getFirebaseIdTokenSafe();
+  if (!token) {
+    d1SyncBuffer.clear();
+    return;
+  }
+
+  d1SyncInFlight = true;
+  try {
+    while (d1SyncBuffer.size > 0) {
+      const batch = Array.from(d1SyncBuffer.values()).slice(0, 80);
+      for (const item of batch) {
+        d1SyncBuffer.delete(item.mst);
+      }
+
+      const freshToken = (await getFirebaseIdTokenSafe()) || token;
+      const res = await fetch(`${baseUrl}/api/d1-sync`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${freshToken}`,
+        },
+        body: JSON.stringify({ rows: batch }),
+        keepalive: batch.length <= 20,
+      });
+
+      if (res.status === 404 || res.status === 403) {
+        d1SyncCooldownByBaseUrl.set(baseUrl, Date.now() + D1_NEGATIVE_CACHE_MS);
+        d1SyncBuffer.clear();
+        break;
+      }
+
+      if (res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { hasD1?: boolean };
+        if (data.hasD1 === false) {
+          markD1TemporarilyUnavailable(baseUrl);
+          d1SyncBuffer.clear();
+          break;
+        }
+      }
+    }
+  } catch {
+    // Bỏ qua lỗi mạng thoáng qua, không ảnh hưởng luồng tra cứu chính của người dùng
+  } finally {
+    d1SyncInFlight = false;
+  }
+}
+

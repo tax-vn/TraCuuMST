@@ -74,7 +74,12 @@ import {
   fetchCompanyPhonesByMsts,
   saveCompanyContact,
 } from './services/contactDirectoryService';
-import { lookupMstFromD1 } from './services/d1DirectoryService';
+import {
+  lookupMstFromD1,
+  queueBusinessSyncToD1,
+  setActiveD1SyncSettings,
+  taxResultToD1SyncRow,
+} from './services/d1DirectoryService';
 import { PRIMARY_ADMIN_EMAIL } from './utils/contactMasker';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
@@ -161,6 +166,9 @@ function formatEta(seconds: number | null): string {
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadAppSettings());
+  useEffect(() => {
+    setActiveD1SyncSettings(settings);
+  }, [settings]);
   const [rows, setRows] = useState<BatchRow[]>([]);
   const [sourceLabel, setSourceLabel] = useState<string>('');
 
@@ -932,6 +940,9 @@ export default function App() {
         fromCache = false;
         await saveCachedResult(v.mstChuan, result).catch(() => {});
         setDbRefreshToken((n) => n + 1);
+        if (result.ok && result.found) {
+          queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
+        }
         if (user && result.ok) {
           void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
         }

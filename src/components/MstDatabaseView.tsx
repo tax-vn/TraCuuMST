@@ -38,7 +38,11 @@ import {
   saveCloudCachedMst,
 } from '../services/cloudSyncService';
 import { fetchTaxLookup } from '../services/taxApiClient';
-import { lookupMstFromD1 } from '../services/d1DirectoryService';
+import {
+  lookupMstFromD1,
+  queueBusinessSyncToD1,
+  taxResultToD1SyncRow,
+} from '../services/d1DirectoryService';
 import { LookupQueueEngine } from '../services/lookupQueue';
 import { validateAndNormalizeMst } from '../utils/mstValidator';
 import {
@@ -205,6 +209,9 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
 
       if (res && res.ok) {
         await saveCachedResult(v.mstChuan, res).catch(() => {});
+        if (!d1Hit && res.found) {
+          queueBusinessSyncToD1(taxResultToD1SyncRow(res), settings);
+        }
         if (userId) {
           void saveCloudCachedMst(userId, v.mstChuan, res).catch(() => {});
         }

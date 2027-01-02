@@ -165,6 +165,7 @@ export interface WorkerHealthResponse {
   supportsDkkdCronBuffer?: boolean;
   supportsMasothueEnrich?: boolean;
   supportsD1Directory?: boolean;
+  supportsD1AutoSync?: boolean;
   hasDkkdKv?: boolean;
   dkkdBufferCount?: number;
   lastDkkdCronAt?: string | null;

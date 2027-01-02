@@ -13,6 +13,7 @@ import type {
 import { db, saveCachedResult, stripSensitiveContacts, type MstCacheRecord } from './db';
 import { saveCloudCachedMst } from './cloudSyncService';
 import { saveCompanyContact } from './contactDirectoryService';
+import { queueBusinessSyncToD1, taxResultToD1SyncRow } from './d1DirectoryService';
 import { isValidContactEmail, isValidContactPhone } from '../utils/contactMasker';
 
 /**
@@ -79,6 +80,11 @@ export async function upsertMstFromDkkd(
     dkkdRiskFlag: isRiskTab ? true : Boolean(existing?.dkkdRiskFlag),
     updatedSource: 'DKKD_SCAN',
   });
+
+  // Tự động đồng bộ doanh nghiệp mới/cập nhật từ Bố cáo ĐKKD lên Kho Cloudflare D1
+  if (sanitized.ok && sanitized.found) {
+    queueBusinessSyncToD1(taxResultToD1SyncRow(sanitized));
+  }
 
   // Đồng bộ tự động lên kho Cloud mstCache & Kho DB MST dùng chung (/publicMstDirectory) trên Firebase khi đã đăng nhập
   if (params.cloudUserId && sanitized.ok) {

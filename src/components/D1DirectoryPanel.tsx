@@ -760,6 +760,9 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
             <li>
               <strong>Tiết kiệm quota đọc/ghi (5 triệu đọc/ngày · 100.000 ghi/ngày):</strong> Tra cứu 100% theo khóa chính (1 MST = 1 lượt đọc, không quét toàn bảng); dữ liệu 586.450 dòng được tách thành các gói 90.000 dòng/file để nạp an toàn mỗi ngày 1 gói mà không tốn phí.
             </li>
+            <li>
+              <strong>Tự động cập nhật dữ liệu mới (Đang bật):</strong> Mọi MST mới tra cứu (GDT / VietQR / MaSoThue), doanh nghiệp mới từ Bố cáo ĐKKD 24/7, SĐT/Email trích từ PDF hoặc cập nhật tay đều tự động gộp vào D1 (bỏ qua nếu không thay đổi để không tốn quota ghi).
+            </li>
           </ul>
         </div>
       </div>

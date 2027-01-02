@@ -247,7 +247,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <strong>
                         {healthResult.supportsD1Directory
                           ? healthResult.hasD1
-                            ? `Sẵn sàng (${(healthResult.d1TotalBusinesses ?? 0).toLocaleString('vi-VN')} DN · ${(healthResult.d1WithPhone ?? 0).toLocaleString('vi-VN')} SĐT · ${(healthResult.d1WithEmail ?? 0).toLocaleString('vi-VN')} Email)`
+                            ? `Sẵn sàng (${(healthResult.d1TotalBusinesses ?? 0).toLocaleString('vi-VN')} DN · ${(healthResult.d1WithPhone ?? 0).toLocaleString('vi-VN')} SĐT · ${(healthResult.d1WithEmail ?? 0).toLocaleString('vi-VN')} Email${healthResult.supportsD1AutoSync ? ' · Tự động cập nhật mới' : ''})`
                             : 'Chưa gắn binding D1 MST_D1'
                           : 'Chưa cập nhật bản Worker mới'}
                       </strong>
