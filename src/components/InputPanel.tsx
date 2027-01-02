@@ -87,9 +87,9 @@ export const InputPanel: React.FC<InputPanelProps> = ({
       <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-4">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
           <div className="shrink-0">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Tra cứu nhanh 1 MST / CCCD
-            </h2>
+            <h1 className="text-sm font-semibold text-slate-900">
+              Tra cứu nhanh Mã số thuế / CCCD
+            </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Nhập MST 10 số, chi nhánh 13 số hoặc số CCCD 12 số để kiểm tra ngay
             </p>

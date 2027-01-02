@@ -96,6 +96,7 @@ import { DkkdScannerPanel } from './components/DkkdScannerPanel';
 import { MstDatabaseView } from './components/MstDatabaseView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { SeoFaqSection } from './components/SeoFaqSection';
 import { useDkkdAutoScanner } from './hooks/useDkkdAutoScanner';
 
 const INITIAL_PROGRESS: LookupProgress = {
@@ -246,6 +247,47 @@ export default function App() {
         setDbRefreshToken((n) => n + 1);
       }
     });
+  }, []);
+
+  // Đồng bộ thẻ canonical, og:url và document.title động chuẩn SEO theo ngữ cảnh hiển thị
+  const initialMstQueryHandledRef = useRef(false);
+  useEffect(() => {
+    const baseTitle = 'Tra Cứu MST – Tra cứu Mã số thuế & Rủi ro Hóa đơn';
+    if (selectedDetailRow?.result?.found && selectedDetailRow.result.tenChinhThuc) {
+      document.title = `${selectedDetailRow.mstChuan} – ${selectedDetailRow.result.tenChinhThuc} | Tra Cứu MST`;
+    } else if (activeWorkspace === 'database') {
+      document.title = 'Kho Cơ sở dữ liệu MST Doanh nghiệp | Tra Cứu MST';
+    } else if (activeWorkspace === 'dkkd') {
+      document.title = 'Bố cáo Điện tử ĐKKD mới thành lập | Tra Cứu MST';
+    } else {
+      document.title = baseTitle;
+    }
+
+    const currentCanonical = `${window.location.origin}${window.location.pathname}`;
+    const canonicalEl = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonicalEl && currentCanonical.startsWith('https://')) {
+      canonicalEl.href = currentCanonical;
+    }
+    const ogUrlEl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrlEl && currentCanonical.startsWith('https://')) {
+      ogUrlEl.content = currentCanonical;
+    }
+  }, [activeWorkspace, selectedDetailRow]);
+
+  // Hỗ trợ tham số URL ?mst=... từ Google SearchAction Sitelinks SearchBox
+  useEffect(() => {
+    if (initialMstQueryHandledRef.current) return;
+    initialMstQueryHandledRef.current = true;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qMst = (params.get('mst') || '').trim();
+      if (qMst && /^[0-9\-\s]{9,16}$/.test(qMst)) {
+        void handleQuickLookup(qMst);
+      }
+    } catch {
+      // Bỏ qua nếu URL không hợp lệ
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Tải cài đặt đồng bộ từ Firestore một lần khi người dùng đăng nhập & đẩy nền MST thật lên Kho dùng chung
@@ -1572,6 +1614,8 @@ export default function App() {
             onLockedContactClick={handleLockedContactClick}
           />
         </section>
+
+        <SeoFaqSection />
           </>
         )}
 
