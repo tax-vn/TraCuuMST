@@ -37,7 +37,7 @@ jobs:
 
       - name: Biên dịch ứng dụng (Vite)
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://tracuumst.ngotran-tuvan.workers.dev' }}
         run: npm run build
 
       - name: Cấu hình GitHub Pages

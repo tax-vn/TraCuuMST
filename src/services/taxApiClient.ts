@@ -63,8 +63,10 @@ export function saveAppSettings(settings: AppSettings): void {
   }
 }
 
+const DEFAULT_PUBLIC_WORKER_URL = 'https://tracuumst.ngotran-tuvan.workers.dev';
+
 export function getEnvApiBaseUrl(): string {
-  const val = (import.meta.env.VITE_API_BASE_URL as string | undefined) || '';
+  const val = (import.meta.env.VITE_API_BASE_URL as string | undefined) || DEFAULT_PUBLIC_WORKER_URL;
   return val.trim().replace(/\/+$/, '');
 }
 

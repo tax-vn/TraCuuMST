@@ -20,12 +20,10 @@ binding = "DKKD_KV"
 id = "bf880df1982b45528a88a92a5db398cb"
 
 # Kho Cơ sở dữ liệu MST Cloudflare D1 (0 VNĐ — chứa 586.450+ doanh nghiệp, chống trùng lặp MST).
-# Sau khi chạy: npx wrangler d1 create tracuumst-db
-# hãy bỏ dấu # ở 4 dòng bên dưới và dán database_id bạn nhận được (hoặc gắn trực tiếp trên Cloudflare Dashboard -> Workers -> Settings -> Bindings -> Add -> D1 database, đặt tên biến MST_D1):
-# [[d1_databases]]
-# binding = "MST_D1"
-# database_name = "tracuumst-db"
-# database_id = "DAN_DATABASE_ID_CUA_BAN_VAO_DAY"
+[[d1_databases]]
+binding = "MST_D1"
+database_name = "tracuumst-db"
+database_id = "53683fd3-3d4e-404e-8f80-de0312026e4e"
 
 [observability]
 enabled = true
