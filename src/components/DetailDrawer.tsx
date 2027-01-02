@@ -31,7 +31,6 @@ import {
   getMaskedPhonePlaceholder,
   isValidContactEmail,
   isValidContactPhone,
-  PRIMARY_ADMIN_EMAIL,
 } from '../utils/contactMasker';
 
 interface DetailDrawerProps {
@@ -353,8 +352,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Email và Số điện thoại được ẩn bảo vệ. Vui lòng đăng nhập tài khoản thành viên đã được{' '}
-                    <strong className="font-mono text-slate-800">{PRIMARY_ADMIN_EMAIL}</strong> cấp quyền để xem đầy đủ.
+                    Email và Số điện thoại được ẩn bảo vệ. Vui lòng đăng nhập tài khoản thành viên đã được quản trị viên cấp quyền để xem đầy đủ.
                   </p>
                   <button
                     type="button"
@@ -372,8 +370,7 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                     <span>Tài khoản hiện tại chưa được cấp quyền xem Email & Số điện thoại</span>
                   </div>
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Liên hệ quản trị chính{' '}
-                    <strong className="font-mono text-slate-800">{PRIMARY_ADMIN_EMAIL}</strong> để mở quyền <strong>Xem Email</strong> hoặc <strong>Xem SĐT</strong> cho Gmail của bạn.
+                    Liên hệ quản trị viên để mở quyền <strong>Xem Email</strong> hoặc <strong>Xem SĐT</strong> cho tài khoản của bạn.
                   </p>
                 </div>
               ) : editingContact && canEditAnyContact ? (

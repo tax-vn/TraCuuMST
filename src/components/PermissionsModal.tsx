@@ -166,7 +166,7 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
       return;
     }
     if (normalized === PRIMARY_ADMIN_EMAIL) {
-      setFormError(`Tài khoản ${PRIMARY_ADMIN_EMAIL} là tài khoản quản trị chính, không cần thêm làm tài khoản con.`);
+      setFormError('Tài khoản này là tài khoản quản trị chính, không cần thêm làm tài khoản con.');
       return;
     }
 
@@ -253,8 +253,7 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
                 Quản trị phân quyền & Kho danh bạ bảo mật
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tài khoản quản trị chính:{' '}
-                <strong className="font-mono text-slate-800">{PRIMARY_ADMIN_EMAIL}</strong> — Phân quyền tài khoản con hoặc nạp danh bạ Email/SĐT từ DBeaver.
+                Phân quyền tài khoản con hoặc nạp danh bạ Email/SĐT từ DBeaver.
               </p>
             </div>
           </div>

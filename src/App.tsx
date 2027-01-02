@@ -82,7 +82,6 @@ import {
   setActiveD1SyncSettings,
   taxResultToD1SyncRow,
 } from './services/d1DirectoryService';
-import { PRIMARY_ADMIN_EMAIL } from './utils/contactMasker';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
 import { ResultsTable } from './components/ResultsTable';
@@ -443,7 +442,7 @@ export default function App() {
       }
       showToast(
         'info',
-        `Tài khoản ${user.email || ''} chưa được ${PRIMARY_ADMIN_EMAIL} cấp quyền xem ${fieldLabel}.`,
+        `Tài khoản ${user.email || ''} chưa được quản trị viên cấp quyền xem ${fieldLabel}.`,
       );
     },
     [handleTriggerSignIn, showToast, user],

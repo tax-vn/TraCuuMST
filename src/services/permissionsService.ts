@@ -126,7 +126,7 @@ export async function upsertMemberPermission(
     throw new Error('Địa chỉ Gmail tài khoản con không đúng định dạng.');
   }
   if (emailKey === PRIMARY_ADMIN_EMAIL) {
-    throw new Error(`Tài khoản ${PRIMARY_ADMIN_EMAIL} là tài khoản quản trị chính, đã có toàn quyền.`);
+    throw new Error('Tài khoản này là tài khoản quản trị chính, đã có toàn quyền.');
   }
 
   const path = `memberPermissions/${emailKey}`;

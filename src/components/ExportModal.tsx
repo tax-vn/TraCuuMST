@@ -8,7 +8,6 @@ import type {
   MisaObjectType,
 } from '../types';
 import { exportAccountingExcel } from '../utils/exportService';
-import { PRIMARY_ADMIN_EMAIL } from '../utils/contactMasker';
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -121,14 +120,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   <p className="leading-relaxed text-amber-900/90">
                     {permissions.isSignedIn ? (
                       <>
-                        Vui lòng liên hệ tài khoản quản trị chính{' '}
-                        <strong className="font-mono">{PRIMARY_ADMIN_EMAIL}</strong> để bật quyền{' '}
-                        <strong>Xuất Excel</strong> cho Gmail của bạn.
+                        Vui lòng liên hệ quản trị viên để bật quyền <strong>Xuất Excel</strong> cho tài khoản của bạn.
                       </>
                     ) : (
                       <>
-                        Để bảo vệ dữ liệu khách hàng và thông tin liên hệ, chức năng xuất Excel chỉ mở cho thành viên đã đăng nhập Google và được{' '}
-                        <strong className="font-mono">{PRIMARY_ADMIN_EMAIL}</strong> phân quyền.
+                        Để bảo vệ dữ liệu khách hàng và thông tin liên hệ, chức năng xuất Excel chỉ mở cho thành viên đã đăng nhập Google và được quản trị viên phân quyền.
                       </>
                     )}
                   </p>
