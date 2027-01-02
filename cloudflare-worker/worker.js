@@ -7043,7 +7043,7 @@ async function upsertRecordsIntoD1WithMeta(env, rawRows, options = {}) {
     const placeholders = chunkMsts.map(() => '?').join(',');
     try {
       const res = await env.MST_D1.prepare(
-        `SELECT mst, ten, dia_chi, dai_dien, tinh_trang, loai_hinh, ngay_dk, nganh_nghe, co_quan_thue, email, phone
+        `SELECT mst, ten, dia_chi, dai_dien, tinh_trang, loai_hinh, ngay_dk, nganh_nghe, co_quan_thue, email, phone, updated_at
          FROM businesses WHERE mst IN (${placeholders})`,
       )
         .bind(...chunkMsts)
@@ -7068,6 +7068,17 @@ async function upsertRecordsIntoD1WithMeta(env, rawRows, options = {}) {
     'email',
     'phone',
   ];
+
+  const isExistingTimestampOld = (rawUpdated) => {
+    const s = String(rawUpdated || '').trim();
+    if (!s) return true;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const ms = iso
+      ? Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]))
+      : Date.parse(s);
+    if (!Number.isFinite(ms)) return true;
+    return Date.now() - ms > 7 * 24 * 60 * 60 * 1000;
+  };
 
   const toWrite = [];
   let unchanged = 0;
@@ -7099,6 +7110,12 @@ async function upsertRecordsIntoD1WithMeta(env, rawRows, options = {}) {
         changed = true;
         break;
       }
+    }
+
+    // Nếu là lượt tra mới xác thực lại bản ghi cũ (>7 ngày) dù nội dung không đổi -> làm mới mốc updated_at để không lặp lại tra GDT
+    if (!changed && !fillMissingOnly && isExistingTimestampOld(cur.updated_at)) {
+      rec.updated_at = todayStr;
+      changed = true;
     }
 
     if (!changed) {

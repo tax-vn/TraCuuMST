@@ -13,6 +13,7 @@ import type {
   AppSettings,
   CacheDurationDays,
   CaptchaSolverMode,
+  D1RefreshDays,
   WorkerHealthResponse,
 } from '../types';
 import {
@@ -347,7 +348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Cấu hình VietQR */}
+          {/* Cấu hình VietQR & Tự động làm mới Kho D1 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-800 mb-1.5">
@@ -380,6 +381,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                Tự động làm mới dữ liệu cũ trên Kho D1
+              </label>
+              <select
+                value={draft.d1RefreshDays ?? 90}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    d1RefreshDays: Number(e.target.value) as D1RefreshDays,
+                  })
+                }
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:border-blue-600"
+              >
+                <option value={30}>30 ngày (hoặc khi thiếu trạng thái thuế)</option>
+                <option value={90}>90 ngày (Mặc định khuyên dùng)</option>
+                <option value={180}>180 ngày</option>
+                <option value={0}>Tắt (chỉ dùng dữ liệu D1, chỉ tra mới khi bấm Tra lại)</option>
+              </select>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Khi bản ghi D1 quá hạn hoặc thiếu trạng thái thuế, hệ thống tự tra mới và đồng bộ ngược vào D1 (kể cả khi chưa đăng nhập); nếu cổng thuế bận sẽ tự dự phòng bằng dữ liệu D1 sẵn có.
+              </p>
             </div>
           </div>
 

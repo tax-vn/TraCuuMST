@@ -39,7 +39,9 @@ import {
 } from '../services/cloudSyncService';
 import { fetchTaxLookup } from '../services/taxApiClient';
 import {
+  isD1HitStale,
   lookupMstFromD1,
+  mergeFreshResultWithD1Fallback,
   queueBusinessSyncToD1,
   taxResultToD1SyncRow,
 } from '../services/d1DirectoryService';
@@ -189,27 +191,46 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
     try {
       // 1. Thử tìm siêu tốc trên Kho Cloudflare D1 (586K+ doanh nghiệp — 1 row read ~30ms)
       let res = null;
+      let usedFreshD1Hit = false;
+      let staleD1Fallback = null;
       const d1Hit = await lookupMstFromD1(v.mstChuan, settings).catch(() => null);
       if (d1Hit) {
-        res = d1Hit.result;
+        if (!isD1HitStale(d1Hit, settings)) {
+          res = d1Hit.result;
+          usedFreshD1Hit = true;
+        } else {
+          staleD1Fallback = d1Hit;
+        }
       }
       // 2. Nếu D1 chưa gắn hoặc chưa có -> tìm trên Kho DB MST dùng chung trên Firestore
-      if (!res) {
+      if (!res && !staleD1Fallback) {
         res = await getPublicMstRecord(v.mstChuan, settings.provider, 30);
       }
-      // 3. Nếu cả hai chưa có -> tra trực tiếp API thật (VietQR + Esgoo / Worker GDT)
+      // 3. Nếu chưa có hoặc bản ghi D1 đã quá hạn làm mới -> tra trực tiếp API thật và cập nhật ngược vào D1
       if (!res) {
-        res = await fetchTaxLookup({
-          mst: v.mstChuan,
-          provider: settings.provider,
-          entityType: v.entityType,
-          settings,
-        });
+        try {
+          const fresh = await fetchTaxLookup({
+            mst: v.mstChuan,
+            provider: settings.provider,
+            entityType: v.entityType,
+            settings,
+          });
+          res = staleD1Fallback && fresh.ok && fresh.found
+            ? mergeFreshResultWithD1Fallback(fresh, staleD1Fallback)
+            : fresh;
+        } catch (liveErr) {
+          if (staleD1Fallback) {
+            res = staleD1Fallback.result;
+            usedFreshD1Hit = true;
+          } else {
+            throw liveErr;
+          }
+        }
       }
 
       if (res && res.ok) {
         await saveCachedResult(v.mstChuan, res).catch(() => {});
-        if (!d1Hit && res.found) {
+        if (!usedFreshD1Hit && res.found) {
           queueBusinessSyncToD1(taxResultToD1SyncRow(res), settings);
         }
         if (userId) {

@@ -14,6 +14,8 @@ import {
 import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
 import {
   batchLookupMstsFromD1,
+  isD1HitStale,
+  mergeFreshResultWithD1Fallback,
   queueBusinessSyncToD1,
   taxResultToD1SyncRow,
   type D1LookupHit,
@@ -216,6 +218,12 @@ export class LookupQueueEngine {
         emitProgress();
 
         // 1. Kiểm tra IndexedDB Cache -> Kho Cloudflare D1 (586K+ DN) -> Kho DB MST dùng chung (/publicMstDirectory) -> Firestore cá nhân
+        const d1Prefetched = d1PrefetchMap[nextTask.mstChuan];
+        const staleD1Fallback =
+          !bypassCache && d1Prefetched && isD1HitStale(d1Prefetched, settings)
+            ? d1Prefetched
+            : undefined;
+
         if (!bypassCache) {
           try {
             let cached = await getSmartCachedResult(
@@ -224,12 +232,12 @@ export class LookupQueueEngine {
               settings.cacheDays,
             );
 
-            if (!cached && d1PrefetchMap[nextTask.mstChuan]) {
-              cached = d1PrefetchMap[nextTask.mstChuan].result;
+            if (!cached && d1Prefetched && !staleD1Fallback) {
+              cached = d1Prefetched.result;
               await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
             }
 
-            if (!cached) {
+            if (!cached && !staleD1Fallback) {
               cached = await getPublicMstRecord(
                 nextTask.mstChuan,
                 settings.provider,
@@ -240,7 +248,7 @@ export class LookupQueueEngine {
               }
             }
 
-            if (!cached && cloudUserId) {
+            if (!cached && !staleD1Fallback && cloudUserId) {
               cached = await getCloudCachedMst(
                 cloudUserId,
                 nextTask.mstChuan,
@@ -274,13 +282,17 @@ export class LookupQueueEngine {
         let networkCallMade = false;
         try {
           networkCallMade = true;
-          const result = await fetchTaxLookup({
+          const freshResult = await fetchTaxLookup({
             mst: nextTask.mstChuan,
             provider: settings.provider,
             entityType: nextTask.entityType,
             settings,
             signal,
           });
+          const result =
+            staleD1Fallback && freshResult.ok && freshResult.found
+              ? mergeFreshResultWithD1Fallback(freshResult, staleD1Fallback)
+              : freshResult;
 
           // Lưu kết quả vào IndexedDB Cache và đồng bộ lên Kho D1 + Firestore nếu đã đăng nhập
           try {
@@ -337,6 +349,16 @@ export class LookupQueueEngine {
               retryCount: nextTask.retryCount + 1,
               notBefore: resumeAt,
             });
+          } else if (staleD1Fallback) {
+            // Cổng thuế tạm nghẽn sau khi thử lại -> dùng dự phòng bản ghi D1 sẵn có thay vì báo lỗi
+            this.cacheHits += 1;
+            this.processedUnique += 1;
+            if (staleD1Fallback.result.mucDoRuiRo === 'RUI_RO_CAO') {
+              this.highRiskCount += 1;
+            }
+            await saveCachedResult(nextTask.mstChuan, staleD1Fallback.result).catch(() => {});
+            callbacks.onTaskSuccess(nextTask.lookupKey, staleD1Fallback.result, true);
+            emitProgress();
           } else {
             this.errorCount += 1;
             this.processedUnique += 1;

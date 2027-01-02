@@ -164,6 +164,75 @@ function convertD1ItemToHit(item: D1RawItem): D1LookupHit {
   return { result, emailRecord, phoneRecord };
 }
 
+function parseD1UpdatedTimestampMs(raw: string | undefined): number | null {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+
+  // Hỗ trợ dạng dd/MM/yyyy
+  const dmy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (dmy) {
+    const dt = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    return Number.isFinite(dt.getTime()) ? dt.getTime() : null;
+  }
+
+  // Hỗ trợ dạng YYYY-MM-DD hoặc YYYY-MM-DD HH:mm:ss(.SSS) hoặc ISO
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const dt = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    return Number.isFinite(dt.getTime()) ? dt.getTime() : null;
+  }
+
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Kiểm tra xem bản ghi đọc từ Kho Cloudflare D1 đã cũ (quá ngưỡng d1RefreshDays)
+ * hoặc thiếu thông tin cốt lõi (tên DN / tình trạng hoạt động thuế) hay chưa.
+ */
+export function isD1HitStale(hit: D1LookupHit, settings: AppSettings): boolean {
+  const refreshDays = settings.d1RefreshDays ?? 90;
+  if (refreshDays <= 0) return false;
+
+  const r = hit.result;
+  if (!r.tenChinhThuc || !r.tinhTrangGoc) return true;
+
+  const updatedMs = parseD1UpdatedTimestampMs(r.ngayThayDoiThongTin);
+  if (updatedMs === null) return true;
+
+  const ageMs = Date.now() - updatedMs;
+  // Nếu dữ liệu có mốc tương lai (VD: dữ liệu lịch thử nghiệm) thì coi là còn mới
+  if (ageMs < 0) return false;
+  return ageMs > refreshDays * 24 * 60 * 60 * 1000;
+}
+
+/**
+ * Trộn kết quả vừa tra mới từ GDT/VietQR/MaSoThue với bản ghi D1 sẵn có:
+ * - Ưu tiên thông tin trạng thái thuế/tên/địa chỉ/cơ quan thuế mới nhất vừa tra.
+ * - Giữ lại các trường bổ sung (ngành nghề, đại diện, SĐT/Email đã phân quyền...) từ D1 nếu nguồn mới không trả về.
+ */
+export function mergeFreshResultWithD1Fallback(
+  fresh: TaxLookupResult,
+  d1Hit: D1LookupHit,
+): TaxLookupResult {
+  const d1 = d1Hit.result;
+  return {
+    ...fresh,
+    tenChinhThuc: fresh.tenChinhThuc || d1.tenChinhThuc,
+    diaChi: fresh.diaChi || d1.diaChi,
+    nguoiDaiDien: fresh.nguoiDaiDien || d1.nguoiDaiDien,
+    coQuanThue: fresh.coQuanThue || d1.coQuanThue,
+    ngayDangKy: fresh.ngayDangKy || d1.ngayDangKy,
+    loaiHinh: fresh.loaiHinh || d1.loaiHinh,
+    nganhNgheChinh: fresh.nganhNgheChinh || d1.nganhNgheChinh,
+    tinhTrangGoc: fresh.tinhTrangGoc || d1.tinhTrangGoc,
+    mucDoRuiRo: fresh.tinhTrangGoc ? fresh.mucDoRuiRo : d1.mucDoRuiRo,
+    email: fresh.email || d1.email,
+    soDienThoai: fresh.soDienThoai || d1.soDienThoai,
+    ngayThayDoiThongTin: fresh.ngayThayDoiThongTin || new Date().toISOString().slice(0, 10),
+  };
+}
+
 /**
  * Đọc thống kê Kho D1 từ Worker (chỉ tốn 4 rows read trên bảng d1_meta, 0 full-table scan).
  */

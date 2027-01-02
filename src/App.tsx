@@ -75,7 +75,9 @@ import {
   saveCompanyContact,
 } from './services/contactDirectoryService';
 import {
+  isD1HitStale,
   lookupMstFromD1,
+  mergeFreshResultWithD1Fallback,
   queueBusinessSyncToD1,
   setActiveD1SyncSettings,
   taxResultToD1SyncRow,
@@ -884,23 +886,29 @@ export default function App() {
       );
 
       // Tầng siêu tốc: kiểm tra Kho Cloudflare D1 (586K+ DN — 1 row read ~30ms, RBAC kiểm tra phía Worker)
+      let staleD1Fallback: Awaited<ReturnType<typeof lookupMstFromD1>> = null;
       if (!result && settings.provider !== 'gdt') {
         const d1Hit = await lookupMstFromD1(v.mstChuan, settings).catch(() => null);
         if (d1Hit) {
-          result = d1Hit.result;
-          await saveCachedResult(v.mstChuan, result).catch(() => {});
           if (d1Hit.emailRecord) {
             setInternalEmails((prev) => ({ ...prev, [v.mstChuan]: d1Hit.emailRecord! }));
           }
           if (d1Hit.phoneRecord) {
             setInternalPhones((prev) => ({ ...prev, [v.mstChuan]: d1Hit.phoneRecord! }));
           }
-          setDbRefreshToken((n) => n + 1);
+          if (!isD1HitStale(d1Hit, settings)) {
+            result = d1Hit.result;
+            await saveCachedResult(v.mstChuan, result).catch(() => {});
+            setDbRefreshToken((n) => n + 1);
+          } else {
+            // Bản ghi D1 đã quá hạn làm mới hoặc thiếu trạng thái -> tra mới tự động & giữ D1 làm dự phòng an toàn
+            staleD1Fallback = d1Hit;
+          }
         }
       }
 
       // Kiểm tra Kho Cơ sở dữ liệu MST dùng chung trên đám mây (hoạt động cả khi CHƯA đăng nhập)
-      if (!result) {
+      if (!result && !staleD1Fallback) {
         result = await getPublicMstRecord(
           v.mstChuan,
           settings.provider,
@@ -912,7 +920,7 @@ export default function App() {
         }
       }
 
-      if (!result && user) {
+      if (!result && !staleD1Fallback && user) {
         result = await getCloudCachedMst(
           user.uid,
           v.mstChuan,
@@ -931,20 +939,34 @@ export default function App() {
       let fromCache = Boolean(result);
 
       if (!result) {
-        result = await fetchTaxLookup({
-          mst: v.mstChuan,
-          provider: settings.provider,
-          entityType: v.entityType,
-          settings,
-        });
-        fromCache = false;
-        await saveCachedResult(v.mstChuan, result).catch(() => {});
-        setDbRefreshToken((n) => n + 1);
-        if (result.ok && result.found) {
-          queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
-        }
-        if (user && result.ok) {
-          void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
+        try {
+          const fresh = await fetchTaxLookup({
+            mst: v.mstChuan,
+            provider: settings.provider,
+            entityType: v.entityType,
+            settings,
+          });
+          result = staleD1Fallback && fresh.ok && fresh.found
+            ? mergeFreshResultWithD1Fallback(fresh, staleD1Fallback)
+            : fresh;
+          fromCache = false;
+          await saveCachedResult(v.mstChuan, result).catch(() => {});
+          setDbRefreshToken((n) => n + 1);
+          if (result.ok && result.found) {
+            queueBusinessSyncToD1(taxResultToD1SyncRow(result), settings);
+          }
+          if (user && result.ok) {
+            void saveCloudCachedMst(user.uid, v.mstChuan, result).catch(() => {});
+          }
+        } catch (liveErr) {
+          // Nếu cổng thuế tạm nghẽn khi làm mới bản ghi cũ -> trả về bản ghi D1 sẵn có để không gián đoạn người dùng
+          if (staleD1Fallback) {
+            result = staleD1Fallback.result;
+            fromCache = true;
+            await saveCachedResult(v.mstChuan, result).catch(() => {});
+          } else {
+            throw liveErr;
+          }
         }
       }
 

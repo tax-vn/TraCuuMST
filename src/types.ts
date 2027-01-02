@@ -128,6 +128,7 @@ export interface ParsedExcelWorkbook {
 }
 
 export type CacheDurationDays = 0 | 1 | 7 | 30; // 0 = Luôn tra mới
+export type D1RefreshDays = 0 | 30 | 90 | 180; // 0 = Chỉ đọc D1, không tự tra làm mới
 export type CaptchaSolverMode = 'local_only' | 'local_first' | 'worker_ai';
 
 export interface AppSettings {
@@ -135,6 +136,7 @@ export interface AppSettings {
   provider: ProviderMode;
   captchaSolverMode: CaptchaSolverMode;
   cacheDays: CacheDurationDays;
+  d1RefreshDays?: D1RefreshDays;
   suggestLeadingZero: boolean;
   gdtConcurrency: 1 | 2;
   gdtDelayMs: number;

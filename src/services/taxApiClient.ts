@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   provider: 'hybrid',
   captchaSolverMode: 'local_first', // Ưu tiên giải cục bộ 2 tầng, dự phòng Worker AI nếu có
   cacheDays: 7,
+  d1RefreshDays: 90,
   suggestLeadingZero: true,
   gdtConcurrency: 1,
   gdtDelayMs: 2500, // Giãn cách 2.5s khi gọi trực tiếp cổng GDT qua Worker
