@@ -33,6 +33,9 @@ let vietqrCooldownUntil = 0;
 let vietqrLastCallAt = 0;
 const VIETQR_MIN_SPACING_MS = 1200;
 
+// Bộ điều phối nghỉ an toàn khi cổng GDT (tracuunnt.gdt.gov.vn) báo HTTP 429 từ IP Worker
+let gdtCooldownUntil = 0;
+
 export function loadAppSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
@@ -244,6 +247,20 @@ function cleanField(val: unknown): string {
 export function getVietqrCooldownRemainingSec(): number {
   const diff = vietqrCooldownUntil - Date.now();
   return diff > 0 ? Math.ceil(diff / 1000) : 0;
+}
+
+export function getGdtCooldownRemainingSec(): number {
+  const diff = gdtCooldownUntil - Date.now();
+  return diff > 0 ? Math.ceil(diff / 1000) : 0;
+}
+
+function markGdtCooldown(retryAfterSec?: number): number {
+  const sec =
+    typeof retryAfterSec === 'number' && Number.isFinite(retryAfterSec) && retryAfterSec > 0
+      ? Math.min(Math.ceil(retryAfterSec), 90)
+      : 30;
+  gdtCooldownUntil = Math.max(gdtCooldownUntil, Date.now() + sec * 1000);
+  return sec;
 }
 
 /**
@@ -605,9 +622,92 @@ async function fetchDirectMultiSourceCascade(params: {
 }
 
 /**
+ * Tầng dự phòng 3 (KHÔNG CAPTCHA, KHÔNG dính giới hạn 5 lượt/phút VietQR):
+ * Gọi Worker `/api/enrich-company` (kết hợp masothue.com + tratencongty.com)
+ * khi VietQR đang nghỉ 429 và Esgoo chưa có dữ liệu doanh nghiệp.
+ */
+async function fetchEnrichCompanyAsFallback(params: {
+  baseUrl: string;
+  mst: string;
+  entityType: EntityType;
+  signal?: AbortSignal;
+}): Promise<TaxLookupResult | null> {
+  const { baseUrl, mst, entityType, signal } = params;
+  if (!baseUrl || entityType !== 'dn') return null;
+
+  try {
+    const res = await fetchJsonWithTimeout<{
+      ok?: boolean;
+      sources?: string[];
+      tenChinhThuc?: string;
+      tenQuocTe?: string;
+      tenVietTat?: string;
+      nguoiDaiDien?: string;
+      diaChi?: string;
+      ngayDangKy?: string;
+      loaiHinh?: string;
+      coQuanThue?: string;
+      nganhNgheChinh?: string;
+      tinhTrangGoc?: string;
+      soDienThoai?: string;
+      email?: string;
+    }>(
+      `${baseUrl}/api/enrich-company?mst=${encodeURIComponent(mst)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      },
+      6500,
+      signal,
+    );
+
+    if (!res.ok || !res.data?.ok) return null;
+    const d = res.data;
+    const tenChinhThuc = cleanField(d.tenChinhThuc);
+    const diaChi = cleanField(d.diaChi);
+    const nguoiDaiDien = cleanField(d.nguoiDaiDien);
+
+    if (!tenChinhThuc && !(diaChi && nguoiDaiDien)) {
+      return null;
+    }
+
+    const tinhTrangGoc = cleanField(d.tinhTrangGoc);
+    const mucDoRuiRo = tinhTrangGoc ? classifyTaxStatus(tinhTrangGoc) : 'CHUA_XAC_THUC';
+    const candidatePhone = cleanField(d.soDienThoai);
+    const cleanPhone = candidatePhone && !/[xX*#]/.test(candidatePhone) ? candidatePhone : '';
+
+    return {
+      ok: true,
+      found: true,
+      source: 'HYBRID',
+      mst,
+      tenChinhThuc,
+      tenQuocTe: cleanField(d.tenQuocTe),
+      tenVietTat: cleanField(d.tenVietTat),
+      diaChi,
+      nguoiDaiDien,
+      coQuanThue: resolveTaxAuthority(mst, diaChi, cleanField(d.coQuanThue)),
+      ngayDangKy: formatRegistrationDate(d.ngayDangKy),
+      loaiHinh: resolveBusinessType(tenChinhThuc, entityType, mst, cleanField(d.loaiHinh)),
+      nganhNgheChinh: cleanField(d.nganhNgheChinh) || undefined,
+      email: cleanField(d.email) || undefined,
+      soDienThoai: cleanPhone || undefined,
+      ngayThayDoiThongTin: '',
+      tinhTrangGoc: tinhTrangGoc || 'Đang đồng bộ trạng thái thuế',
+      mucDoRuiRo,
+      captchaAttempts: 0,
+      fetchedAt: new Date().toISOString(),
+      warning: '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Gọi tra cứu 1 Mã số thuế theo chiến lược Đa nguồn Chống 429:
- * - Chế độ `vietqr` (Nhanh trực tiếp): VietQR Direct -> tự dự phòng Esgoo Direct (không cần Worker, không CAPTCHA).
- * - Chế độ `hybrid` (Kết hợp khuyên dùng): ưu tiên Đa nguồn trực tiếp (VietQR + Esgoo có trạng thái Cục Thuế, không CAPTCHA, không bị 429) -> chỉ gọi GDT Worker khi cả hai chưa có dữ liệu (VD: CCCD cá nhân chưa đăng ký HKD) và đã gắn Worker.
+ * - Chế độ `vietqr` (Nhanh trực tiếp): VietQR Direct -> Esgoo Direct -> dự phòng `/api/enrich-company` (nếu có Worker).
+ * - Chế độ `hybrid` (Kết hợp khuyên dùng): ưu tiên Đa nguồn trực tiếp (VietQR + Esgoo có trạng thái Cục Thuế, không CAPTCHA, không bị 429) -> dự phòng `/api/enrich-company` khi VietQR nghỉ -> gọi GDT Worker khi GDT không bị giới hạn tần suất.
  * - Chế độ `gdt` (Thuần GDT): gọi trực tiếp cổng tracuunnt.gdt.gov.vn qua Worker + tự dự phòng sang VietQR/Esgoo trực tiếp nếu GDT chặn IP / HTTP 429.
  */
 export async function fetchTaxLookup(params: {
@@ -634,6 +734,15 @@ export async function fetchTaxLookup(params: {
       return enrichRepresentativeIfNeeded(direct.result, baseUrl, entityType, mst, signal);
     }
     if (direct.vietqrRateLimitedSec > 0) {
+      if (hasExplicitWorker && entityType === 'dn') {
+        const enrichFallback = await fetchEnrichCompanyAsFallback({
+          baseUrl,
+          mst,
+          entityType,
+          signal,
+        });
+        if (enrichFallback) return enrichFallback;
+      }
       throw new TaxApiError(
         `VietQR đang nghỉ ${direct.vietqrRateLimitedSec} giây (giới hạn 5 lượt/phút) cho mã ${mst}. Hàng đợi sẽ tự tra lại ngay khi hết thời gian chờ.`,
         429,
@@ -665,7 +774,7 @@ export async function fetchTaxLookup(params: {
     };
   }
 
-  // 2. Chế độ HYBRID (Mặc định khuyên dùng — Đa nguồn trực tiếp chống 429 -> dự phòng GDT Worker)
+  // 2. Chế độ HYBRID (Mặc định khuyên dùng — Đa nguồn trực tiếp chống 429 -> dự phòng Enrich & GDT Worker)
   if (provider === 'hybrid') {
     const direct = await fetchDirectMultiSourceCascade({
       mst,
@@ -678,9 +787,39 @@ export async function fetchTaxLookup(params: {
       return enrichRepresentativeIfNeeded(direct.result, baseUrl, entityType, mst, signal);
     }
 
-    // Nếu cả VietQR và Esgoo chưa có (VD: CCCD cá nhân không phải HKD, hoặc VietQR đang nghỉ với CCCD)
-    // -> chỉ gọi sang GDT Worker nếu người dùng đã cấu hình URL Worker
+    // Nếu VietQR đang nghỉ 429 và Esgoo chưa có -> thử nhanh /api/enrich-company (masothue/tratencongty, không CAPTCHA)
+    if (hasExplicitWorker && direct.vietqrRateLimitedSec > 0 && entityType === 'dn') {
+      const enrichFallback = await fetchEnrichCompanyAsFallback({
+        baseUrl,
+        mst,
+        entityType,
+        signal,
+      });
+      if (enrichFallback) {
+        return enrichFallback;
+      }
+    }
+
+    // Nếu cả VietQR và Esgoo chưa có -> gọi sang GDT Worker nếu đã cấu hình URL Worker và GDT không trong thời gian nghỉ 429
     if (hasExplicitWorker) {
+      const gdtCooldown = getGdtCooldownRemainingSec();
+      if (gdtCooldown > 0) {
+        if (direct.result) {
+          return direct.result;
+        }
+        const waitSec =
+          direct.vietqrRateLimitedSec > 0
+            ? Math.min(direct.vietqrRateLimitedSec, gdtCooldown)
+            : gdtCooldown;
+        throw new TaxApiError(
+          `Cổng GDT và VietQR đang tạm nghỉ giới hạn tần suất (${waitSec} giây). Hàng đợi sẽ tự tiếp tục ngay khi mở khóa.`,
+          429,
+          true,
+          waitSec,
+          'task',
+        );
+      }
+
       try {
         const gdtResult = await fetchViaGdtPipeline({
           baseUrl,
@@ -697,13 +836,14 @@ export async function fetchTaxLookup(params: {
         if (direct.result) {
           return direct.result;
         }
-        // Nếu VietQR chỉ đang nghỉ ngắn -> ưu tiên hẹn chạy lại bằng VietQR (nhanh & chắc chắn hơn GDT)
+        // Nếu VietQR đang nghỉ -> hẹn chạy lại theo thời gian nghỉ ngắn nhất để tránh lỗi hàng loạt
         if (direct.vietqrRateLimitedSec > 0) {
+          const currentVqCooldown = getVietqrCooldownRemainingSec() || direct.vietqrRateLimitedSec;
           throw new TaxApiError(
-            `Cổng GDT tạm bận và VietQR đang nghỉ ${direct.vietqrRateLimitedSec} giây. Hàng đợi sẽ tự thử lại.`,
+            `Cổng GDT tạm bận và VietQR đang nghỉ ${currentVqCooldown} giây. Hàng đợi sẽ tự thử lại.`,
             429,
             true,
-            direct.vietqrRateLimitedSec,
+            currentVqCooldown,
             'task',
           );
         }
@@ -711,10 +851,10 @@ export async function fetchTaxLookup(params: {
       }
     }
 
-    // Không có Worker: nếu VietQR đang nghỉ với CCCD -> báo retryable theo đúng thời gian nghỉ
+    // Không có Worker: nếu VietQR đang nghỉ -> báo retryable theo đúng thời gian nghỉ
     if (direct.vietqrRateLimitedSec > 0) {
       throw new TaxApiError(
-        `VietQR đang nghỉ ${direct.vietqrRateLimitedSec} giây cho CCCD ${mst}. Hàng đợi sẽ tự động tra lại.`,
+        `VietQR đang nghỉ ${direct.vietqrRateLimitedSec} giây cho mã ${mst}. Hàng đợi sẽ tự động tra lại.`,
         429,
         true,
         direct.vietqrRateLimitedSec,
@@ -907,6 +1047,17 @@ async function fetchViaGdtPipeline(params: {
   signal?: AbortSignal;
 }): Promise<TaxLookupResult> {
   const { baseUrl, mst, provider, entityType, settings, signal } = params;
+  const gdtCooldown = getGdtCooldownRemainingSec();
+  if (gdtCooldown > 0) {
+    throw new TaxApiError(
+      `Cổng GDT đang trong thời gian nghỉ tránh chặn tần suất (còn ${gdtCooldown} giây).`,
+      429,
+      true,
+      gdtCooldown,
+      'task',
+    );
+  }
+
   const solverMode = settings.captchaSolverMode || 'local_first';
 
   if (solverMode !== 'worker_ai') {
@@ -923,6 +1074,7 @@ async function fetchViaGdtPipeline(params: {
     } catch (err) {
       if (signal?.aborted) throw err;
       if (err instanceof TaxApiError && err.httpStatus === 429) {
+        markGdtCooldown(err.retryAfterSec);
         throw err;
       }
       if (solverMode === 'local_first') {
@@ -1022,15 +1174,17 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
 
   if (!sessionRes.ok || !sessionRes.data.ok || !sessionRes.data.imageDataUrl) {
     const retryable = sessionRes.status >= 500 || sessionRes.status === 429;
+    const retryAfterSec =
+      sessionRes.status === 429
+        ? markGdtCooldown(sessionRes.data.retryAfterSec)
+        : typeof sessionRes.data.retryAfterSec === 'number'
+          ? sessionRes.data.retryAfterSec
+          : undefined;
     throw new TaxApiError(
       sessionRes.data.error || `Không mở được phiên GDT (HTTP ${sessionRes.status}).`,
       sessionRes.status,
       retryable,
-      typeof sessionRes.data.retryAfterSec === 'number'
-        ? sessionRes.data.retryAfterSec
-        : sessionRes.status === 429
-          ? 30
-          : undefined,
+      retryAfterSec,
     );
   }
 
@@ -1112,15 +1266,17 @@ async function fetchTaxLookupViaLocalCaptcha(params: {
       submitRes.status === 502 ||
       submitRes.status === 503 ||
       submitRes.status === 504;
+    const retryAfterSec =
+      submitRes.status === 429
+        ? markGdtCooldown(payload.retryAfterSec)
+        : typeof payload.retryAfterSec === 'number'
+          ? payload.retryAfterSec
+          : undefined;
     throw new TaxApiError(
       payload.warning || payload.error || `Lỗi từ Worker (HTTP ${submitRes.status}).`,
       submitRes.status,
       retryable,
-      typeof payload.retryAfterSec === 'number'
-        ? payload.retryAfterSec
-        : submitRes.status === 429
-          ? 30
-          : undefined,
+      retryAfterSec,
     );
   }
 
@@ -1162,11 +1318,17 @@ async function fetchTaxLookupViaWorker(params: {
       res.status === 502 ||
       res.status === 503 ||
       res.status === 504;
+    const retryAfterSec =
+      res.status === 429
+        ? markGdtCooldown(payload.retryAfterSec)
+        : typeof payload.retryAfterSec === 'number'
+          ? payload.retryAfterSec
+          : undefined;
     throw new TaxApiError(
       payload.warning || payload.error || `Lỗi từ Worker (HTTP ${res.status}).`,
       res.status,
       retryable,
-      typeof payload.retryAfterSec === 'number' ? payload.retryAfterSec : undefined,
+      retryAfterSec,
     );
   }
 
@@ -1192,10 +1354,14 @@ async function fetchJsonWithTimeout<T>(
 
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
+      const transientHttp = res.status >= 500 || res.status === 429 || res.status === 0;
       throw new TaxApiError(
-        'Máy chủ không trả về JSON hợp lệ. Hãy kiểm tra URL Cloudflare Worker hoặc dùng nguồn Đa nguồn trực tiếp.',
+        transientHttp
+          ? `Cloudflare Worker hoặc cổng GDT tạm thời quá tải (HTTP ${res.status || 'network'}).`
+          : 'Máy chủ không trả về JSON hợp lệ. Hãy kiểm tra URL Cloudflare Worker hoặc dùng nguồn Đa nguồn trực tiếp.',
         res.status,
-        false,
+        transientHttp,
+        res.status === 429 ? 30 : undefined,
       );
     }
 

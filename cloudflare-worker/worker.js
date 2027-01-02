@@ -2541,6 +2541,7 @@ function parseMasothueProfileHtml(html, cleanMst) {
   const dateRow = findRow((l) => l.includes('ngay hoat dong') || l.includes('ngay cap'));
   const taxOfficeRow = findRow((l) => l.includes('quan ly boi'));
   const typeRow = findRow((l) => l.includes('loai hinh'));
+  const statusRow = findRow((l) => l.includes('tinh trang'));
   const industryRow = findRow(
     (l) => l.includes('nganh nghe chinh') || l.includes('nganh nghe kinh doanh'),
   );
@@ -2642,6 +2643,7 @@ function parseMasothueProfileHtml(html, cleanMst) {
     ngayDangKy: normalizeEnrichedDate(dateRow?.value),
     coQuanThue: cleanOptional(taxOfficeRow?.value),
     loaiHinh: cleanOptional(typeRow?.value),
+    tinhTrangGoc: cleanOptional(statusRow?.value),
     nganhNgheChinh,
     soDienThoai: sanitizeEnrichedPhone(phoneRow?.value),
     email: sanitizeEnrichedEmail(emailRow?.value),
@@ -2832,6 +2834,15 @@ async function enrichFromTratencongty(cleanMst) {
     const filteredEmail =
       emailMatches.find((e) => !/tratencongty|example\.com/i.test(e)) || '';
 
+    const statusMatch = mainSection.match(
+      /Trạng thái\s*:\s*([^:]{3,160}?)(?=\s+(?:Ngành nghề|Đại diện pháp luật|Giám đốc|Ngày cấp|Ngày hoạt động|Điện thoại|Mã số thuế|Địa chỉ|Loại hình|Cơ quan thuế|$))/i,
+    );
+    const rawTtcStatus = statusMatch ? statusMatch[1].replace(/\s+/g, ' ').trim() : '';
+    const tinhTrangGoc =
+      rawTtcStatus && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawTtcStatus)
+        ? rawTtcStatus.slice(0, 180)
+        : '';
+
     const rawTtcIndustry = industryMatch ? industryMatch[1].replace(/\s+/g, ' ').trim() : '';
     const nganhNgheChinh =
       rawTtcIndustry && !/^(đang cập nhật|chưa cập nhật|không có|-|—)$/i.test(rawTtcIndustry)
@@ -2843,6 +2854,7 @@ async function enrichFromTratencongty(cleanMst) {
       diaChi: addrMatch ? addrMatch[1].replace(/\s+/g, ' ').trim() : '',
       ngayDangKy: dateMatch ? dateMatch[1].trim() : '',
       loaiHinh: typeMatch ? typeMatch[1].replace(/\s+/g, ' ').trim() : '',
+      tinhTrangGoc,
       nganhNgheChinh,
       soDienThoai: sanitizeEnrichedPhone(phoneMatch ? phoneMatch[1] : ''),
       soDienThoaiImg,
@@ -2885,6 +2897,7 @@ async function handleEnrichCompany(url, corsHeaders) {
       ngayDangKy: ttc?.ngayDangKy || mstSite?.ngayDangKy || '',
       loaiHinh: ttc?.loaiHinh || mstSite?.loaiHinh || '',
       coQuanThue: mstSite?.coQuanThue || '',
+      tinhTrangGoc: mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
       nganhNgheChinh: mstSite?.nganhNgheChinh || ttc?.nganhNgheChinh || '',
       soDienThoai: ttc?.soDienThoai || mstSite?.soDienThoai || '',
       soDienThoaiImg: ttc?.soDienThoaiImg || '',
@@ -3468,7 +3481,7 @@ function isDkkdLoginPromptHtml(html) {
   );
 }
 
-async function openDkkdTabSession(tabId, initialCookie = '') {
+async function openDkkdTabSessionOnce(tabId, initialCookie = '') {
   const initStep = await fetchDkkdWithCookies(
     DKKD_ANNOUNCEMENTS_URL,
     { method: 'GET', sameOrigin: false },
@@ -3546,6 +3559,36 @@ async function openDkkdTabSession(tabId, initialCookie = '') {
   }
 
   return { ok: true, html, cookieHeader, currentUrl, currentPage: 1 };
+}
+
+async function openDkkdTabSession(tabId, initialCookie = '') {
+  let lastResult = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+    }
+    try {
+      const res = await openDkkdTabSessionOnce(tabId, initialCookie);
+      if (res.ok) return res;
+      lastResult = res;
+    } catch (err) {
+      lastResult = {
+        ok: false,
+        code: err?.name === 'AbortError' ? 'DKKD_TIMEOUT' : 'DKKD_BLOCKED',
+        error:
+          err?.name === 'AbortError'
+            ? `Cổng ĐKKD phản hồi chậm khi mở TAB ${DKKD_TAB_CONFIG[tabId]?.label || tabId}.`
+            : `Lỗi kết nối tới cổng ĐKKD khi mở TAB ${DKKD_TAB_CONFIG[tabId]?.label || tabId}.`,
+      };
+    }
+  }
+  return (
+    lastResult || {
+      ok: false,
+      code: 'DKKD_BLOCKED',
+      error: `Không mở được TAB ${DKKD_TAB_CONFIG[tabId]?.label || tabId}.`,
+    }
+  );
 }
 
 async function navigateDkkdSessionToPage(session, targetPage) {

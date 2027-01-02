@@ -671,7 +671,7 @@ export function useDkkdAutoScanner({
           if (controller.signal.aborted || !canUseDkkdRef.current) break;
 
           if (tabIdx > 0) {
-            await sleepWithAbort(420, controller.signal).catch(() => {});
+            await sleepWithAbort(650, controller.signal).catch(() => {});
             if (controller.signal.aborted || !canUseDkkdRef.current) break;
           }
 
@@ -772,6 +772,34 @@ export function useDkkdAutoScanner({
 
             if (!scannedTabsOk.includes(tab)) scannedTabsOk.push(tab);
             pushUniqueItems(res.items);
+          }
+        }
+        // 3. Nếu quét trực tiếp không lấy được bố cáo nào (cổng ĐKKD nghẽn/chặn thoáng qua) -> tự cứu hộ từ Kho gom 24/7
+        if (
+          collected.length === 0 &&
+          !controller.signal.aborted &&
+          firstFatalError?.code !== 'WORKER_MISSING' &&
+          firstFatalError?.code !== 'WORKER_OUTDATED'
+        ) {
+          setWorkerStageText('Cổng ĐKKD đang bận — đang tự động lấy dữ liệu dự phòng từ Kho gom 24/7...');
+          const fallbackBuf = await fetchDkkdBufferFromWorker({
+            settings: curSettings,
+            since: null,
+            tabs: curCfg.selectedTabs,
+            limit: 1200,
+            summaryOnly: false,
+            signal: controller.signal,
+          });
+          if (fallbackBuf.status.reachable) {
+            setBufferStatus(fallbackBuf.status);
+            if (fallbackBuf.items.length > 0) {
+              bufferPulledCount = fallbackBuf.items.length;
+              bufferSyncMarker = fallbackBuf.status.updatedAt || new Date().toISOString();
+              pushUniqueItems(fallbackBuf.items);
+              for (const it of fallbackBuf.items) {
+                if (!scannedTabsOk.includes(it.tabId)) scannedTabsOk.push(it.tabId);
+              }
+            }
           }
         }
       } finally {
@@ -916,6 +944,7 @@ export function useDkkdAutoScanner({
   const retryAnnouncements = useCallback(
     async (targetRecords: DkkdAnnouncementRecord[]) => {
       if (!canUseDkkdRef.current || isBusyRef.current || targetRecords.length === 0) return;
+      setWorkerErrorBanner(null);
       const rawItems: DkkdAnnouncementRaw[] = targetRecords.map((r) => ({
         thoiGian: r.thoiGian,
         tenDoanhNghiep: r.tenDoanhNghiep,

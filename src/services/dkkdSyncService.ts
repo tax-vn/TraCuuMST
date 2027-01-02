@@ -101,8 +101,8 @@ export async function fetchDkkdTabFromWorker(params: {
   const usePost = toPage > fromPage || Boolean(cleanCookie) || scanStrategy === 'multi_slice';
   const timeoutMs =
     scanStrategy === 'multi_slice'
-      ? 35000
-      : Math.min(35000, 14000 + (toPage - fromPage) * 5000);
+      ? 38000
+      : Math.min(40000, 26000 + (toPage - fromPage) * 6000);
 
   const runRequest = async (method: 'GET' | 'POST'): Promise<Response> => {
     const controller = new AbortController();
@@ -154,15 +154,11 @@ export async function fetchDkkdTabFromWorker(params: {
     }
   };
 
-  try {
-    let res = await runRequest(usePost ? 'POST' : 'GET');
+  const maxAttempts = 3;
+  let lastFailure: DkkdWorkerScanResponse | null = null;
 
-    // Tương thích ngược với Cloudflare Worker phiên bản cũ chỉ mở GET /api/dkkd-scan
-    if (usePost && (res.status === 404 || res.status === 405)) {
-      res = await runRequest('GET');
-    }
-
-    if (res.status === 404) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (params.signal?.aborted) {
       return {
         ok: false,
         tab: params.tab,
@@ -170,85 +166,168 @@ export async function fetchDkkdTabFromWorker(params: {
         totalFound: 0,
         hasNextPage: false,
         items: [],
-        code: 'WORKER_OUTDATED',
-        error:
-          'Cloudflare Worker hiện tại chưa có route /api/dkkd-scan. Hãy copy lại mã cloudflare-worker/worker.js mới nhất và bấm Deploy trên Cloudflare, hoặc dùng chế độ Dự phòng.',
+        code: 'DKKD_TIMEOUT',
+        error: 'Đã dừng quét Bố cáo ĐKKD theo yêu cầu.',
       };
     }
 
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      return {
-        ok: false,
-        tab: params.tab,
-        page: fromPage,
-        totalFound: 0,
-        hasNextPage: false,
-        items: [],
-        code: 'DKKD_BLOCKED',
-        error: 'Worker không trả về JSON hợp lệ cho /api/dkkd-scan.',
-      };
+    if (attempt > 0) {
+      const backoffMs = attempt === 1 ? 1200 : 2400;
+      try {
+        await sleepWithAbort(backoffMs, params.signal);
+      } catch {
+        return {
+          ok: false,
+          tab: params.tab,
+          page: fromPage,
+          totalFound: 0,
+          hasNextPage: false,
+          items: [],
+          code: 'DKKD_TIMEOUT',
+          error: 'Đã dừng quét Bố cáo ĐKKD theo yêu cầu.',
+        };
+      }
     }
 
-    const data = (await res.json()) as Partial<DkkdWorkerScanResponse>;
-    if (!data.ok) {
+    try {
+      let res = await runRequest(usePost ? 'POST' : 'GET');
+
+      // Tương thích ngược với Cloudflare Worker phiên bản cũ chỉ mở GET /api/dkkd-scan
+      if (usePost && (res.status === 404 || res.status === 405)) {
+        res = await runRequest('GET');
+      }
+
+      if (res.status === 404) {
+        return {
+          ok: false,
+          tab: params.tab,
+          page: fromPage,
+          totalFound: 0,
+          hasNextPage: false,
+          items: [],
+          code: 'WORKER_OUTDATED',
+          error:
+            'Cloudflare Worker hiện tại chưa có route /api/dkkd-scan. Hãy copy lại mã cloudflare-worker/worker.js mới nhất và bấm Deploy trên Cloudflare, hoặc dùng chế độ Dự phòng.',
+        };
+      }
+
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        lastFailure = {
+          ok: false,
+          tab: params.tab,
+          page: fromPage,
+          totalFound: 0,
+          hasNextPage: false,
+          items: [],
+          code: res.status >= 500 ? 'DKKD_TIMEOUT' : 'DKKD_BLOCKED',
+          error:
+            res.status >= 500
+              ? `Cloudflare Worker hoặc cổng ĐKKD tạm thời quá tải (HTTP ${res.status}).`
+              : 'Worker không trả về JSON hợp lệ cho /api/dkkd-scan.',
+        };
+        if (res.status >= 500 || res.status === 429) {
+          continue;
+        }
+        return lastFailure;
+      }
+
+      const data = (await res.json()) as Partial<DkkdWorkerScanResponse>;
+      if (!data.ok) {
+        const failureCode = data.code || 'DKKD_BLOCKED';
+        lastFailure = {
+          ok: false,
+          tab: params.tab,
+          page: fromPage,
+          pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : [],
+          totalFound: 0,
+          hasNextPage: false,
+          loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
+          items: [],
+          code: failureCode,
+          error: data.error || `Không quét được TAB ${DKKD_TAB_MAP[params.tab].label}.`,
+        };
+        // Cổng bocaodientu.dkkd.gov.vn hay chặn/nghẽn thoáng qua ở 1 TAB -> tự thử lại tối đa 2 lần
+        if (
+          (failureCode === 'DKKD_BLOCKED' ||
+            failureCode === 'DKKD_TIMEOUT' ||
+            res.status >= 500) &&
+          attempt < maxAttempts - 1
+        ) {
+          continue;
+        }
+        return lastFailure;
+      }
+
+      const items: DkkdAnnouncementRaw[] = Array.isArray(data.items)
+        ? data.items.map((item) => ({
+            ...item,
+            tabId: item.tabId || params.tab,
+            pageNumber: item.pageNumber || fromPage,
+          }))
+        : [];
+
       return {
-        ok: false,
+        ok: true,
         tab: params.tab,
-        page: fromPage,
-        pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : [],
-        totalFound: 0,
-        hasNextPage: false,
+        page: typeof data.page === 'number' ? data.page : fromPage,
+        pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : undefined,
+        requestedPages: typeof data.requestedPages === 'number' ? data.requestedPages : undefined,
+        scanStrategy: data.scanStrategy,
+        slicesAttempted: typeof data.slicesAttempted === 'number' ? data.slicesAttempted : undefined,
+        slicesSucceeded: typeof data.slicesSucceeded === 'number' ? data.slicesSucceeded : undefined,
+        sliceAddedCount: typeof data.sliceAddedCount === 'number' ? data.sliceAddedCount : undefined,
+        sliceLabels: Array.isArray(data.sliceLabels) ? data.sliceLabels : undefined,
+        sliceNote: data.sliceNote,
+        totalFound: items.length,
+        hasNextPage: Boolean(data.hasNextPage),
         loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
+        code: data.code,
+        warning: data.warning,
+        items,
+        scannedAt: data.scannedAt || new Date().toISOString(),
+      };
+    } catch (err) {
+      if (params.signal?.aborted) {
+        return {
+          ok: false,
+          tab: params.tab,
+          page: fromPage,
+          totalFound: 0,
+          hasNextPage: false,
+          items: [],
+          code: 'DKKD_TIMEOUT',
+          error: 'Đã dừng quét Bố cáo ĐKKD theo yêu cầu.',
+        };
+      }
+      const isTimeout = err instanceof Error && err.name === 'AbortError';
+      lastFailure = {
+        ok: false,
+        tab: params.tab,
+        page: fromPage,
+        totalFound: 0,
+        hasNextPage: false,
         items: [],
-        code: data.code || 'DKKD_BLOCKED',
-        error: data.error || `Không quét được TAB ${DKKD_TAB_MAP[params.tab].label}.`,
+        code: isTimeout ? 'DKKD_TIMEOUT' : 'DKKD_BLOCKED',
+        error: isTimeout
+          ? 'Cổng Bố cáo ĐKKD phản hồi chậm (quá thời gian chờ sau 3 lần thử). Hãy dùng Kho gom 24/7 hoặc thử quét lại.'
+          : 'Mất kết nối tạm thời tới Worker /api/dkkd-scan (cổng ĐKKD bị nghẽn hoặc lỗi mạng). Hãy thử quét lại hoặc kéo dữ liệu từ Kho gom 24/7.',
       };
     }
+  }
 
-    const items: DkkdAnnouncementRaw[] = Array.isArray(data.items)
-      ? data.items.map((item) => ({
-          ...item,
-          tabId: item.tabId || params.tab,
-          pageNumber: item.pageNumber || fromPage,
-        }))
-      : [];
-
-    return {
-      ok: true,
-      tab: params.tab,
-      page: typeof data.page === 'number' ? data.page : fromPage,
-      pagesScanned: Array.isArray(data.pagesScanned) ? data.pagesScanned : undefined,
-      requestedPages: typeof data.requestedPages === 'number' ? data.requestedPages : undefined,
-      scanStrategy: data.scanStrategy,
-      slicesAttempted: typeof data.slicesAttempted === 'number' ? data.slicesAttempted : undefined,
-      slicesSucceeded: typeof data.slicesSucceeded === 'number' ? data.slicesSucceeded : undefined,
-      sliceAddedCount: typeof data.sliceAddedCount === 'number' ? data.sliceAddedCount : undefined,
-      sliceLabels: Array.isArray(data.sliceLabels) ? data.sliceLabels : undefined,
-      sliceNote: data.sliceNote,
-      totalFound: items.length,
-      hasNextPage: Boolean(data.hasNextPage),
-      loginRequiredForPagination: Boolean(data.loginRequiredForPagination),
-      code: data.code,
-      warning: data.warning,
-      items,
-      scannedAt: data.scannedAt || new Date().toISOString(),
-    };
-  } catch (err) {
-    const isTimeout = err instanceof Error && err.name === 'AbortError';
-    return {
+  return (
+    lastFailure || {
       ok: false,
       tab: params.tab,
       page: fromPage,
       totalFound: 0,
       hasNextPage: false,
       items: [],
-      code: isTimeout ? 'DKKD_TIMEOUT' : 'DKKD_BLOCKED',
-      error: isTimeout
-        ? 'Quá thời gian chờ phản hồi từ cổng Bố cáo ĐKKD.'
-        : 'Lỗi mạng hoặc CORS khi gọi Worker /api/dkkd-scan.',
-    };
-  }
+      code: 'DKKD_BLOCKED',
+      error: `Không quét được TAB ${DKKD_TAB_MAP[params.tab].label}.`,
+    }
+  );
 }
 
 export interface DkkdBufferFetchResult {
@@ -985,20 +1064,24 @@ export class DkkdSyncEngine {
 
         if (pdfEmail || pdfPhone) {
           pdfContactsFound += 1;
-          const savedContacts = await persistExtractedPdfContactToSecureVault({
-            mst: raw.mst,
-            email: pdfEmail,
-            phone: pdfPhone,
-            tabId: raw.tabId,
-            userEmail: options.userEmail,
-            permissions: options.permissions,
-            usedOcrFallback: pdfUsedVisionAi,
-          });
-          if (savedContacts.emailRecord || savedContacts.phoneRecord) {
-            options.callbacks.onContactsExtracted(
-              savedContacts.emailRecord,
-              savedContacts.phoneRecord,
-            );
+          try {
+            const savedContacts = await persistExtractedPdfContactToSecureVault({
+              mst: raw.mst,
+              email: pdfEmail,
+              phone: pdfPhone,
+              tabId: raw.tabId,
+              userEmail: options.userEmail,
+              permissions: options.permissions,
+              usedOcrFallback: pdfUsedVisionAi,
+            });
+            if (savedContacts.emailRecord || savedContacts.phoneRecord) {
+              options.callbacks.onContactsExtracted(
+                savedContacts.emailRecord,
+                savedContacts.phoneRecord,
+              );
+            }
+          } catch {
+            // Không để lỗi mạng Firestore tạm thời chặn bước lưu MST
           }
         }
       }
@@ -1117,7 +1200,7 @@ export class DkkdSyncEngine {
         return madePdfNetworkCall;
       }
 
-      // 3D. Tra cứu chi tiết qua GDT / HYBRID / VIETQR (có tự thử lại khi 422/429/5xx)
+      // 3D. Tra cứu chi tiết qua GDT / HYBRID / VIETQR (tôn trọng đúng thời gian nghỉ 429 để không lỗi hàng loạt)
       const effectiveSettings: AppSettings = {
         ...options.settings,
         provider: options.enrichProvider,
@@ -1125,8 +1208,9 @@ export class DkkdSyncEngine {
 
       let lookupResult: TaxLookupResult | null = null;
       let lastErrorMsg = '';
+      const maxAttempts = 4;
 
-      for (let attempt = 0; attempt <= 2; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (this.stoppedByUser || signal.aborted) break;
         try {
           lookupResult = await fetchTaxLookup({
@@ -1140,15 +1224,33 @@ export class DkkdSyncEngine {
         } catch (err) {
           if (this.stoppedByUser || signal.aborted) break;
           lastErrorMsg = err instanceof Error ? err.message : 'Lỗi tra cứu GDT/VietQR.';
+          const isRateLimit = err instanceof TaxApiError && err.httpStatus === 429;
           const retryable = err instanceof TaxApiError && err.retryable;
-          if (!retryable || attempt === 2) break;
-          const waitSec =
-            err instanceof TaxApiError && err.httpStatus === 429
-              ? Math.min((err.retryAfterSec || 12) + 1, 35)
-              : attempt === 0
-                ? 2
-                : 4;
-          await sleepWithAbort(waitSec * 1000, signal).catch(() => {});
+          if (!retryable || attempt === maxAttempts - 1) break;
+
+          // Chờ đủ thời gian mở khóa thực tế (VietQR 60s / GDT 30s) thay vì cắt ngang 35s khiến 62 dòng lỗi liên tiếp
+          const waitSec = isRateLimit
+            ? Math.min(Math.max((err.retryAfterSec || 15) + 2, 5), 68)
+            : attempt === 0
+              ? 2
+              : attempt === 1
+                ? 4
+                : 6;
+
+          const prevStage = stage;
+          stage = isRateLimit
+            ? `Đang chờ nguồn tra cứu mở khóa (${waitSec}s) cho MST ${raw.mst}...`
+            : `Đang thử lại tra cứu MST ${raw.mst} sau ${waitSec}s (lần ${attempt + 2}/${maxAttempts})...`;
+          emit(total);
+
+          try {
+            await sleepWithAbort(waitSec * 1000, signal);
+          } catch {
+            break;
+          } finally {
+            stage = prevStage;
+            emit(total);
+          }
         }
       }
 
@@ -1189,19 +1291,23 @@ export class DkkdSyncEngine {
 
         // Nếu tra cứu GDT/tratencongty tự tìm ra SĐT/Email mà PDF chưa có -> lưu vào kho bảo mật Firestore luôn
         if (!pdfEmail && !pdfPhone && (lookupResult.email || lookupResult.soDienThoai)) {
-          const savedFromTax = await persistExtractedPdfContactToSecureVault({
-            mst: raw.mst,
-            email: lookupResult.email,
-            phone: lookupResult.soDienThoai,
-            tabId: raw.tabId,
-            userEmail: options.userEmail,
-            permissions: options.permissions,
-          });
-          if (savedFromTax.emailRecord || savedFromTax.phoneRecord) {
-            options.callbacks.onContactsExtracted(
-              savedFromTax.emailRecord,
-              savedFromTax.phoneRecord,
-            );
+          try {
+            const savedFromTax = await persistExtractedPdfContactToSecureVault({
+              mst: raw.mst,
+              email: lookupResult.email,
+              phone: lookupResult.soDienThoai,
+              tabId: raw.tabId,
+              userEmail: options.userEmail,
+              permissions: options.permissions,
+            });
+            if (savedFromTax.emailRecord || savedFromTax.phoneRecord) {
+              options.callbacks.onContactsExtracted(
+                savedFromTax.emailRecord,
+                savedFromTax.phoneRecord,
+              );
+            }
+          } catch {
+            // Bỏ qua lỗi mạng tạm thời khi ghi danh bạ bảo mật
           }
         }
       }
@@ -1250,7 +1356,23 @@ export class DkkdSyncEngine {
         const idx = cursor++;
         if (idx >= tasks.length) break;
 
-        const madeNetworkCall = await processTask(tasks[idx]);
+        let madeNetworkCall = true;
+        try {
+          madeNetworkCall = await processTask(tasks[idx]);
+        } catch (unexpectedErr) {
+          errorCount += 1;
+          const failedTask = tasks[idx];
+          if (typeof failedTask.record.id === 'number') {
+            const updated = await updateDkkdAnnouncementState(failedTask.record.id, {
+              syncStatus: 'ERROR',
+              errorMessage:
+                unexpectedErr instanceof Error
+                  ? unexpectedErr.message
+                  : 'Lỗi xử lý cục bộ khi đồng bộ bố cáo.',
+            }).catch(() => undefined);
+            if (updated) options.callbacks.onRecordUpserted(updated);
+          }
+        }
         processed += 1;
         emit(total);
 
