@@ -242,6 +242,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           : 'Chưa cập nhật bản Worker mới'}
                       </strong>
                     </div>
+                    <div>
+                      Kho dữ liệu MST Cloudflare D1 (<span className="font-mono">MST_D1</span>, 0 VNĐ):{' '}
+                      <strong>
+                        {healthResult.supportsD1Directory
+                          ? healthResult.hasD1
+                            ? `Sẵn sàng (${(healthResult.d1TotalBusinesses ?? 0).toLocaleString('vi-VN')} DN · ${(healthResult.d1WithPhone ?? 0).toLocaleString('vi-VN')} SĐT · ${(healthResult.d1WithEmail ?? 0).toLocaleString('vi-VN')} Email)`
+                            : 'Chưa gắn binding D1 MST_D1'
+                          : 'Chưa cập nhật bản Worker mới'}
+                      </strong>
+                    </div>
                   </div>
                 ) : (
                   <p className="pl-5.5">{healthResult.error}</p>

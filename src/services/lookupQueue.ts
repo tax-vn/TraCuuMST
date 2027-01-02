@@ -12,6 +12,7 @@ import {
   savePublicMstRecord,
 } from './cloudSyncService';
 import { fetchTaxLookup, sleepWithAbort, TaxApiError } from './taxApiClient';
+import { batchLookupMstsFromD1, type D1LookupHit } from './d1DirectoryService';
 
 export interface QueueTask {
   lookupKey: string;
@@ -155,6 +156,22 @@ export class LookupQueueEngine {
 
     emitProgress();
 
+    // Tầng siêu tốc: tra lô trước từ Kho Cloudflare D1 (586K+ DN, ~50ms/80 MST, 0 CAPTCHA, 0 giới hạn VietQR)
+    let d1PrefetchMap: Record<string, D1LookupHit> = {};
+    if (!bypassCache && settings.provider !== 'gdt') {
+      try {
+        this.currentMst = 'Đang đối chiếu nhanh với Kho D1...';
+        emitProgress();
+        d1PrefetchMap = await batchLookupMstsFromD1(
+          tasks.map((t) => t.mstChuan),
+          settings,
+          signal,
+        );
+      } catch {
+        d1PrefetchMap = {};
+      }
+    }
+
     const waitIfPaused = async () => {
       while (this.paused && !this.stoppedByUser) {
         emitProgress();
@@ -193,7 +210,7 @@ export class LookupQueueEngine {
         callbacks.onTaskStart(nextTask.lookupKey);
         emitProgress();
 
-        // 1. Kiểm tra IndexedDB Cache -> Kho DB MST dùng chung (/publicMstDirectory, không cần đăng nhập) -> Firestore cá nhân (nếu đăng nhập)
+        // 1. Kiểm tra IndexedDB Cache -> Kho Cloudflare D1 (586K+ DN) -> Kho DB MST dùng chung (/publicMstDirectory) -> Firestore cá nhân
         if (!bypassCache) {
           try {
             let cached = await getSmartCachedResult(
@@ -201,6 +218,11 @@ export class LookupQueueEngine {
               settings.provider,
               settings.cacheDays,
             );
+
+            if (!cached && d1PrefetchMap[nextTask.mstChuan]) {
+              cached = d1PrefetchMap[nextTask.mstChuan].result;
+              await saveCachedResult(nextTask.mstChuan, cached).catch(() => {});
+            }
 
             if (!cached) {
               cached = await getPublicMstRecord(

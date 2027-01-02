@@ -63,7 +63,7 @@ export default {
     let corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Max-Age': '86400',
     };
     try {
@@ -113,6 +113,16 @@ export default {
           // Không làm lỗi /api/health nếu KV tạm bận
         }
 
+        const hasD1 = hasD1Binding(env);
+        let d1Stats = null;
+        if (hasD1) {
+          try {
+            d1Stats = await readD1MetaStats(env);
+          } catch {
+            // Bỏ qua nếu chưa chạy d1-schema.sql
+          }
+        }
+
         return jsonResponse(
           {
             ok: true,
@@ -136,9 +146,15 @@ export default {
             supportsDkkdPdfOcr: true,
             supportsDkkdCronBuffer: true,
             supportsMasothueEnrich: true,
+            supportsD1Directory: true,
             hasDkkdKv,
             dkkdBufferCount,
             lastDkkdCronAt,
+            hasD1,
+            d1TotalBusinesses: d1Stats?.totalBusinesses ?? 0,
+            d1WithPhone: d1Stats?.withPhone ?? 0,
+            d1WithEmail: d1Stats?.withEmail ?? 0,
+            d1LastImportedAt: d1Stats?.lastImportedAt || null,
             timestamp: new Date().toISOString(),
           },
           200,
@@ -191,11 +207,31 @@ export default {
         return await handleDkkdPdfOcr(request, env, corsHeaders);
       }
 
+      // Route 11: Thống kê nhanh Kho Cloudflare D1 (chỉ đọc 4 dòng từ d1_meta, 0 full-table scan)
+      if (pathname === '/api/d1-stats' && request.method === 'GET') {
+        return await handleD1Stats(env, corsHeaders);
+      }
+
+      // Route 12: Tra cứu 1 MST siêu tốc từ Kho Cloudflare D1 (1 row read, tách quyền SĐT/Email phía máy chủ)
+      if (pathname === '/api/d1-lookup' && request.method === 'GET') {
+        return await handleD1Lookup(request, url, env, corsHeaders);
+      }
+
+      // Route 13: Tra cứu lô tối đa 80 MST từ Kho Cloudflare D1 (tách quyền SĐT/Email phía máy chủ)
+      if (pathname === '/api/d1-batch' && request.method === 'POST') {
+        return await handleD1Batch(request, env, corsHeaders);
+      }
+
+      // Route 14: Nạp dữ liệu doanh nghiệp vào Cloudflare D1 (chỉ Admin chính xác thực Firebase Token, chống trùng MST)
+      if (pathname === '/api/d1-import' && request.method === 'POST') {
+        return await handleD1Import(request, env, corsHeaders);
+      }
+
       return jsonResponse(
         {
           ok: false,
           error:
-            'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer và POST /api/dkkd-cron-run',
+            'Không tìm thấy endpoint. Hỗ trợ: GET /api/health, GET /api/gdt-session, POST /api/gdt-submit, GET /api/tax-lookup, GET /api/enrich-company, GET|POST /api/dkkd-scan, GET|POST /api/dkkd-pdf, POST /api/dkkd-pdf-ocr, GET /api/dkkd-buffer, POST /api/dkkd-cron-run, GET /api/d1-stats, GET /api/d1-lookup, POST /api/d1-batch và POST /api/d1-import',
         },
         404,
         corsHeaders,
@@ -232,12 +268,41 @@ export default {
  * XỬ LÝ CORS & PHẢN HỒI JSON
  * ========================================================================== */
 
+function isValidCorsOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function buildCorsHeaders(request, env) {
   const configured = (env?.ALLOWED_ORIGIN || '*').trim();
+  const reqOrigin = request.headers.get('Origin') || '';
+  const pathname = (() => {
+    try {
+      return new URL(request.url).pathname;
+    } catch {
+      return '/';
+    }
+  })();
+  const isAuthAwareRequest =
+    pathname.startsWith('/api/d1-') ||
+    Boolean(request.headers.get('Authorization')) ||
+    /\bauthorization\b/i.test(request.headers.get('Access-Control-Request-Headers') || '');
+
   let allowOrigin = '*';
 
   if (configured && configured !== '*') {
-    const reqOrigin = request.headers.get('Origin') || '';
     const allowedList = configured
       .split(',')
       .map((s) => s.trim())
@@ -247,18 +312,24 @@ function buildCorsHeaders(request, env) {
     } else if (reqOrigin && allowedList.includes(reqOrigin)) {
       allowOrigin = reqOrigin;
     } else {
-      allowOrigin = allowedList[0] || '*';
+      allowOrigin = allowedList[0] || '';
     }
+  } else if (isAuthAwareRequest) {
+    // Không dùng wildcard '*' trên endpoint có xác thực Authorization: phản chiếu đúng Origin hợp lệ
+    allowOrigin = isValidCorsOrigin(reqOrigin) ? reqOrigin : '';
   }
 
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
+  const headers = {
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Expose-Headers': 'X-Dkkd-Pdf-Source, Content-Disposition',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
+  if (allowOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowOrigin;
+  }
+  return headers;
 }
 
 function jsonResponse(payload, status, corsHeaders) {
@@ -6099,5 +6170,687 @@ async function handleDkkdCronRun(request, env, corsHeaders) {
 
   return jsonResponse(result, result.ok ? 200 : 502, corsHeaders);
 }
+
+/* ============================================================================
+ * KHO CƠ SỞ DỮ LIỆU MST CLOUDFLARE D1 (586K+ DN — FREE TIER & ZERO-TRUST RBAC)
+ * ========================================================================== */
+
+const DEFAULT_FIREBASE_PROJECT_ID = 'gen-lang-client-0780326060';
+const DEFAULT_FIREBASE_DB_ID = 'ai-studio-tracuumstpro-879d0686-0305-44ff-81bd-fb6a087268e3';
+const D1_PRIMARY_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
+const FIREBASE_JWKS_URL =
+  'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+
+const D1_EMPTY_CELL_SET = new Set([
+  '',
+  'null',
+  '[null]',
+  'none',
+  'n/a',
+  'na',
+  '-',
+  '--',
+  '—',
+  'undefined',
+  'đang cập nhật',
+  'chưa cập nhật',
+  'không có',
+]);
+
+let cachedFirebaseJwks = null;
+let cachedFirebaseJwksAt = 0;
+const memberPermCache = new Map();
+
+function hasD1Binding(env) {
+  return Boolean(env?.MST_D1 && typeof env.MST_D1.prepare === 'function');
+}
+
+function base64UrlToUint8Array(b64url) {
+  const padded = String(b64url || '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .padEnd(Math.ceil(String(b64url || '').length / 4) * 4, '=');
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function decodeJwtJsonPart(b64url) {
+  const bytes = base64UrlToUint8Array(b64url);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function fetchFirebaseJwks(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedFirebaseJwks && now - cachedFirebaseJwksAt < 3600 * 1000) {
+    return cachedFirebaseJwks;
+  }
+  const res = await fetchWithTimeout(FIREBASE_JWKS_URL, { method: 'GET' }, 6000);
+  if (!res.ok) {
+    throw new Error(`Không tải được Firebase JWKS (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  if (!data || !Array.isArray(data.keys)) {
+    throw new Error('Dữ liệu Firebase JWKS không hợp lệ.');
+  }
+  cachedFirebaseJwks = data.keys;
+  cachedFirebaseJwksAt = now;
+  return cachedFirebaseJwks;
+}
+
+/**
+ * Xác thực mật mã học chữ ký RS256 của Firebase Auth ID Token bằng Web Crypto API chuẩn.
+ */
+async function verifyFirebaseIdToken(idToken, env) {
+  const cleanToken = String(idToken || '').trim();
+  const parts = cleanToken.split('.');
+  if (parts.length !== 3) return null;
+
+  let header;
+  let payload;
+  try {
+    header = decodeJwtJsonPart(parts[0]);
+    payload = decodeJwtJsonPart(parts[1]);
+  } catch {
+    return null;
+  }
+
+  if (!header || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return null;
+  }
+
+  const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const expectedIss = `https://securetoken.google.com/${projectId}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  if (
+    !payload ||
+    payload.aud !== projectId ||
+    payload.iss !== expectedIss ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    (typeof payload.iat === 'number' && payload.iat > nowSec + 300)
+  ) {
+    return null;
+  }
+
+  let keys;
+  try {
+    keys = await fetchFirebaseJwks(false);
+  } catch {
+    return null;
+  }
+
+  let jwk = keys.find((k) => k && k.kid === header.kid);
+  if (!jwk) {
+    try {
+      keys = await fetchFirebaseJwks(true);
+      jwk = keys.find((k) => k && k.kid === header.kid);
+    } catch {
+      return null;
+    }
+  }
+  if (!jwk) return null;
+
+  try {
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const signature = base64UrlToUint8Array(parts[2]);
+    const valid = await crypto.subtle.verify(
+      { name: 'RSASSA-PKCS1-v1_5' },
+      cryptoKey,
+      signature,
+      signingInput,
+    );
+    if (!valid) return null;
+  } catch {
+    return null;
+  }
+
+  const email = typeof payload.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  return {
+    uid: payload.sub,
+    email,
+    emailVerified: payload.email_verified === true,
+  };
+}
+
+/**
+ * Xác định quyền truy cập SĐT/Email phía máy chủ (Zero-Trust RBAC):
+ * - Admin chính (thongbao.khaithue@gmail.com): toàn quyền tức thì, 0 lượt đọc Firestore.
+ * - Tài khoản con: kiểm tra tài liệu /memberPermissions/{callerEmail} bằng chính Bearer token của người dùng.
+ * - Khách chưa đăng nhập: chỉ đọc thông tin doanh nghiệp công khai, cắt bỏ 100% Email & SĐT.
+ */
+async function resolveD1CallerAccess(request, env) {
+  const guest = {
+    authenticated: false,
+    isPrimaryAdmin: false,
+    canViewEmail: false,
+    canViewPhone: false,
+    email: '',
+  };
+
+  const authHeader = request.headers.get('Authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) return guest;
+
+  const token = match[1].trim();
+  const verified = await verifyFirebaseIdToken(token, env);
+  if (!verified || !verified.email || !verified.emailVerified) {
+    return guest;
+  }
+
+  if (verified.email === D1_PRIMARY_ADMIN_EMAIL) {
+    return {
+      authenticated: true,
+      isPrimaryAdmin: true,
+      canViewEmail: true,
+      canViewPhone: true,
+      email: verified.email,
+    };
+  }
+
+  const cached = memberPermCache.get(verified.email);
+  if (cached && Date.now() - cached.at < 60 * 1000) {
+    return cached.access;
+  }
+
+  const projectId = String(env?.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
+  const dbId = String(env?.FIREBASE_DB_ID || DEFAULT_FIREBASE_DB_ID).trim();
+  const permUrl =
+    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}` +
+    `/databases/${encodeURIComponent(dbId)}/documents/memberPermissions/${encodeURIComponent(verified.email)}`;
+
+  let access = {
+    authenticated: true,
+    isPrimaryAdmin: false,
+    canViewEmail: false,
+    canViewPhone: false,
+    email: verified.email,
+  };
+
+  try {
+    const res = await fetchWithTimeout(
+      permUrl,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+      },
+      5000,
+    );
+    if (res.ok) {
+      const docJson = await res.json();
+      const fields = docJson?.fields || {};
+      const active = fields.active?.booleanValue === true;
+      access = {
+        authenticated: true,
+        isPrimaryAdmin: false,
+        canViewEmail: active && fields.canViewEmail?.booleanValue === true,
+        canViewPhone: active && fields.canViewPhone?.booleanValue === true,
+        email: verified.email,
+      };
+    }
+  } catch {
+    // Nếu Firestore tạm bận -> giữ nguyên mặc định không lộ SĐT/Email
+  }
+
+  memberPermCache.set(verified.email, { at: Date.now(), access });
+  return access;
+}
+
+function cleanD1String(raw, maxLen = 300) {
+  const s = String(raw ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s || D1_EMPTY_CELL_SET.has(s.toLowerCase())) return null;
+  return s.length > maxLen ? s.slice(0, maxLen).trim() : s;
+}
+
+function normalizeD1Mst(raw) {
+  let s = String(raw ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!s) return '';
+  if (/^\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+  if (/^\d{13}$/.test(s)) s = `${s.slice(0, 10)}-${s.slice(10)}`;
+  if (/^\d{9}$/.test(s)) s = `0${s}`;
+  if (!/^[0-9\-]{10,14}$/.test(s)) return '';
+  const digits = s.replace(/\D/g, '');
+  if (digits.length !== 10 && digits.length !== 12 && digits.length !== 13) return '';
+  return s;
+}
+
+function normalizeD1Phone(raw) {
+  const cleaned = cleanD1String(raw, 80);
+  if (!cleaned) return null;
+  const parts = cleaned.split(/[;/|\n]+/).map((p) => p.trim()).filter(Boolean);
+  for (const part of parts) {
+    let candidate = part.replace(/\.0+$/, '').trim();
+    if (/^[1-9]\d{8,9}$/.test(candidate)) candidate = `0${candidate}`;
+    if (/[xX*#]/.test(candidate)) continue;
+    const digits = candidate.replace(/\D/g, '');
+    if (digits.length >= 8 && digits.length <= 15 && /^[0-9+().,\-\s]{6,40}$/.test(candidate)) {
+      return candidate.slice(0, 40);
+    }
+  }
+  return null;
+}
+
+function normalizeD1Email(raw) {
+  const cleaned = cleanD1String(raw, 200);
+  if (!cleaned) return null;
+  const parts = cleaned.split(/[;,\s/|]+/).map((p) => p.trim().toLowerCase()).filter(Boolean);
+  for (const part of parts) {
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(part) && part.length <= 160) {
+      return part;
+    }
+  }
+  return null;
+}
+
+function formatD1RowForClient(row, access) {
+  if (!row) return null;
+  const tinhTrangGoc = String(row.tinh_trang || '').trim();
+  const item = {
+    mst: String(row.mst || '').trim(),
+    tenChinhThuc: String(row.ten || '').trim(),
+    diaChi: String(row.dia_chi || '').trim(),
+    nguoiDaiDien: String(row.dai_dien || '').trim(),
+    tinhTrangGoc,
+    mucDoRuiRo: classifyGdtStatus(tinhTrangGoc),
+    loaiHinh: String(row.loai_hinh || '').trim(),
+    ngayDangKy: String(row.ngay_dk || '').trim(),
+    nganhNgheChinh: String(row.nganh_nghe || '').trim(),
+    coQuanThue: String(row.co_quan_thue || '').trim(),
+    updatedAt: String(row.updated_at || '').trim(),
+    hasEmail: Boolean(row.email),
+    hasPhone: Boolean(row.phone),
+  };
+
+  if (access?.canViewEmail && row.email) {
+    item.email = String(row.email).trim();
+  }
+  if (access?.canViewPhone && row.phone) {
+    item.soDienThoai = String(row.phone).trim();
+  }
+
+  return item;
+}
+
+async function readD1MetaStats(env) {
+  if (!hasD1Binding(env)) {
+    return {
+      hasD1: false,
+      totalBusinesses: 0,
+      withPhone: 0,
+      withEmail: 0,
+      lastImportedAt: null,
+    };
+  }
+  try {
+    const res = await env.MST_D1.prepare(
+      `SELECT k, v FROM d1_meta WHERE k IN ('total_businesses', 'with_phone', 'with_email', 'last_imported_at')`,
+    ).all();
+    const map = {};
+    for (const r of res?.results || []) {
+      map[r.k] = r.v;
+    }
+    return {
+      hasD1: true,
+      totalBusinesses: Number(map.total_businesses || 0) || 0,
+      withPhone: Number(map.with_phone || 0) || 0,
+      withEmail: Number(map.with_email || 0) || 0,
+      lastImportedAt: map.last_imported_at || null,
+    };
+  } catch {
+    return {
+      hasD1: true,
+      totalBusinesses: 0,
+      withPhone: 0,
+      withEmail: 0,
+      lastImportedAt: null,
+      schemaMissing: true,
+    };
+  }
+}
+
+async function ensureD1Schema(env) {
+  await env.MST_D1.batch([
+    env.MST_D1.prepare(
+      `CREATE TABLE IF NOT EXISTS businesses (
+        mst TEXT PRIMARY KEY NOT NULL,
+        ten TEXT NOT NULL DEFAULT '',
+        dia_chi TEXT,
+        dai_dien TEXT,
+        tinh_trang TEXT,
+        loai_hinh TEXT,
+        ngay_dk TEXT,
+        nganh_nghe TEXT,
+        co_quan_thue TEXT,
+        email TEXT,
+        phone TEXT,
+        updated_at TEXT
+      ) WITHOUT ROWID`,
+    ),
+    env.MST_D1.prepare(
+      `CREATE TABLE IF NOT EXISTS d1_meta (
+        k TEXT PRIMARY KEY NOT NULL,
+        v TEXT NOT NULL
+      ) WITHOUT ROWID`,
+    ),
+    env.MST_D1.prepare(`INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('total_businesses', '0')`),
+    env.MST_D1.prepare(`INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('with_phone', '0')`),
+    env.MST_D1.prepare(`INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('with_email', '0')`),
+    env.MST_D1.prepare(`INSERT OR IGNORE INTO d1_meta (k, v) VALUES ('last_imported_at', '')`),
+  ]);
+}
+
+async function handleD1Stats(env, corsHeaders) {
+  if (!hasD1Binding(env)) {
+    return jsonResponse(
+      {
+        ok: true,
+        hasD1: false,
+        totalBusinesses: 0,
+        withPhone: 0,
+        withEmail: 0,
+        lastImportedAt: null,
+      },
+      200,
+      corsHeaders,
+    );
+  }
+  const stats = await readD1MetaStats(env);
+  return jsonResponse({ ok: true, ...stats }, 200, corsHeaders);
+}
+
+async function handleD1Lookup(request, url, env, corsHeaders) {
+  if (!hasD1Binding(env)) {
+    return jsonResponse({ ok: true, hasD1: false, found: false, item: null }, 200, corsHeaders);
+  }
+
+  const rawMst = (url.searchParams.get('mst') || '').trim();
+  const cleanMst = normalizeD1Mst(rawMst);
+  if (!cleanMst) {
+    return jsonResponse({ ok: false, error: 'Tham số mst không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const [access, row] = await Promise.all([
+    resolveD1CallerAccess(request, env),
+    env.MST_D1.prepare(
+      `SELECT mst, ten, dia_chi, dai_dien, tinh_trang, loai_hinh, ngay_dk, nganh_nghe, co_quan_thue, email, phone, updated_at
+       FROM businesses WHERE mst = ? LIMIT 1`,
+    )
+      .bind(cleanMst)
+      .first()
+      .catch(() => null),
+  ]);
+
+  if (!row) {
+    return jsonResponse({ ok: true, hasD1: true, found: false, item: null }, 200, corsHeaders);
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      hasD1: true,
+      found: true,
+      item: formatD1RowForClient(row, access),
+    },
+    200,
+    corsHeaders,
+  );
+}
+
+async function handleD1Batch(request, env, corsHeaders) {
+  if (!hasD1Binding(env)) {
+    return jsonResponse({ ok: true, hasD1: false, items: {} }, 200, corsHeaders);
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Payload JSON không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const rawList = Array.isArray(body?.msts) ? body.msts : [];
+  const uniqueMsts = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const clean = normalizeD1Mst(raw);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    uniqueMsts.push(clean);
+    if (uniqueMsts.length >= 80) break;
+  }
+
+  if (uniqueMsts.length === 0) {
+    return jsonResponse({ ok: true, hasD1: true, items: {} }, 200, corsHeaders);
+  }
+
+  const placeholders = uniqueMsts.map(() => '?').join(',');
+  const [access, queryRes] = await Promise.all([
+    resolveD1CallerAccess(request, env),
+    env.MST_D1.prepare(
+      `SELECT mst, ten, dia_chi, dai_dien, tinh_trang, loai_hinh, ngay_dk, nganh_nghe, co_quan_thue, email, phone, updated_at
+       FROM businesses WHERE mst IN (${placeholders})`,
+    )
+      .bind(...uniqueMsts)
+      .all()
+      .catch(() => ({ results: [] })),
+  ]);
+
+  const items = {};
+  for (const row of queryRes?.results || []) {
+    const formatted = formatD1RowForClient(row, access);
+    if (formatted && formatted.mst) {
+      items[formatted.mst] = formatted;
+    }
+  }
+
+  return jsonResponse({ ok: true, hasD1: true, items }, 200, corsHeaders);
+}
+
+async function handleD1Import(request, env, corsHeaders) {
+  if (!hasD1Binding(env)) {
+    return jsonResponse(
+      {
+        ok: false,
+        error:
+          'Cloudflare Worker chưa gắn D1 database binding MST_D1. Vui lòng tạo D1 và gắn binding MST_D1 trong Cloudflare Dashboard.',
+      },
+      503,
+      corsHeaders,
+    );
+  }
+
+  const access = await resolveD1CallerAccess(request, env);
+  if (!access.authenticated || !access.isPrimaryAdmin) {
+    return jsonResponse(
+      { ok: false, error: 'Chỉ tài khoản Quản trị chính đã đăng nhập mới có quyền nạp dữ liệu vào Kho D1.' },
+      403,
+      corsHeaders,
+    );
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ ok: false, error: 'Payload JSON không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  await ensureD1Schema(env);
+
+  // Tùy chọn đồng bộ lại bộ đếm (chỉ chạy khi Admin chủ động bấm cuối đợt nạp)
+  if (body?.action === 'update_meta') {
+    const total = Number(body.totalBusinesses);
+    const withPhone = Number(body.withPhone);
+    const withEmail = Number(body.withEmail);
+    const nowIso = new Date().toISOString();
+
+    if (
+      Number.isFinite(total) &&
+      total >= 0 &&
+      Number.isFinite(withPhone) &&
+      withPhone >= 0 &&
+      Number.isFinite(withEmail) &&
+      withEmail >= 0
+    ) {
+      await env.MST_D1.batch([
+        env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('total_businesses', ?)`).bind(
+          String(Math.floor(total)),
+        ),
+        env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('with_phone', ?)`).bind(
+          String(Math.floor(withPhone)),
+        ),
+        env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('with_email', ?)`).bind(
+          String(Math.floor(withEmail)),
+        ),
+        env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('last_imported_at', ?)`).bind(
+          nowIso,
+        ),
+      ]);
+      const stats = await readD1MetaStats(env);
+      return jsonResponse({ ok: true, ...stats }, 200, corsHeaders);
+    }
+
+    return jsonResponse({ ok: false, error: 'Tham số thống kê không hợp lệ.' }, 400, corsHeaders);
+  }
+
+  const rawRows = Array.isArray(body?.rows) ? body.rows : [];
+  if (rawRows.length === 0) {
+    return jsonResponse({ ok: false, error: 'Danh sách rows trống.' }, 400, corsHeaders);
+  }
+  if (rawRows.length > 300) {
+    return jsonResponse(
+      { ok: false, error: 'Mỗi lô nạp tối đa 300 dòng để tối ưu bộ nhớ Worker.' },
+      400,
+      corsHeaders,
+    );
+  }
+
+  // Khử trùng lặp ngay trong lô theo MST chuẩn hóa
+  const dedup = new Map();
+  let skipped = 0;
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  for (const row of rawRows) {
+    if (!row || typeof row !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const mst = normalizeD1Mst(row.mst);
+    if (!mst) {
+      skipped += 1;
+      continue;
+    }
+    const rec = {
+      mst,
+      ten: cleanD1String(row.ten, 280) || '',
+      dia_chi: cleanD1String(row.diaChi, 420),
+      dai_dien: cleanD1String(row.daiDien, 140),
+      tinh_trang: cleanD1String(row.tinhTrang, 180),
+      loai_hinh: cleanD1String(row.loaiHinh, 110),
+      ngay_dk: cleanD1String(row.ngayDk, 32),
+      nganh_nghe: cleanD1String(row.nganhNghe, 240),
+      co_quan_thue: cleanD1String(row.coQuanThue, 160),
+      email: normalizeD1Email(row.email),
+      phone: normalizeD1Phone(row.phone),
+      updated_at: cleanD1String(row.updatedAt, 32) || todayStr,
+    };
+
+    const prev = dedup.get(mst);
+    if (!prev) {
+      dedup.set(mst, rec);
+    } else {
+      dedup.set(mst, {
+        mst,
+        ten: rec.ten || prev.ten,
+        dia_chi: rec.dia_chi || prev.dia_chi,
+        dai_dien: rec.dai_dien || prev.dai_dien,
+        tinh_trang: rec.tinh_trang || prev.tinh_trang,
+        loai_hinh: rec.loai_hinh || prev.loai_hinh,
+        ngay_dk: rec.ngay_dk || prev.ngay_dk,
+        nganh_nghe: rec.nganh_nghe || prev.nganh_nghe,
+        co_quan_thue: rec.co_quan_thue || prev.co_quan_thue,
+        email: rec.email || prev.email,
+        phone: rec.phone || prev.phone,
+        updated_at: rec.updated_at || prev.updated_at,
+      });
+    }
+  }
+
+  const uniqueEntries = Array.from(dedup.values());
+  if (uniqueEntries.length === 0) {
+    return jsonResponse({ ok: true, upserted: 0, skipped }, 200, corsHeaders);
+  }
+
+  const upsertSql = `INSERT INTO businesses (mst,ten,dia_chi,dai_dien,tinh_trang,loai_hinh,ngay_dk,nganh_nghe,co_quan_thue,email,phone,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(mst) DO UPDATE SET
+      ten = COALESCE(NULLIF(excluded.ten,''), businesses.ten),
+      dia_chi = COALESCE(NULLIF(excluded.dia_chi,''), businesses.dia_chi),
+      dai_dien = COALESCE(NULLIF(excluded.dai_dien,''), businesses.dai_dien),
+      tinh_trang = COALESCE(NULLIF(excluded.tinh_trang,''), businesses.tinh_trang),
+      loai_hinh = COALESCE(NULLIF(excluded.loai_hinh,''), businesses.loai_hinh),
+      ngay_dk = COALESCE(NULLIF(excluded.ngay_dk,''), businesses.ngay_dk),
+      nganh_nghe = COALESCE(NULLIF(excluded.nganh_nghe,''), businesses.nganh_nghe),
+      co_quan_thue = COALESCE(NULLIF(excluded.co_quan_thue,''), businesses.co_quan_thue),
+      email = COALESCE(NULLIF(excluded.email,''), businesses.email),
+      phone = COALESCE(NULLIF(excluded.phone,''), businesses.phone),
+      updated_at = COALESCE(NULLIF(excluded.updated_at,''), businesses.updated_at)`;
+
+  const statements = uniqueEntries.map((r) =>
+    env.MST_D1.prepare(upsertSql).bind(
+      r.mst,
+      r.ten,
+      r.dia_chi,
+      r.dai_dien,
+      r.tinh_trang,
+      r.loai_hinh,
+      r.ngay_dk,
+      r.nganh_nghe,
+      r.co_quan_thue,
+      r.email,
+      r.phone,
+      r.updated_at,
+    ),
+  );
+
+  // Ghi 100 lệnh mỗi batch D1 để tối ưu tốc độ và tránh vượt kích thước gói HTTP
+  const BATCH_CHUNK = 100;
+  for (let i = 0; i < statements.length; i += BATCH_CHUNK) {
+    await env.MST_D1.batch(statements.slice(i, i + BATCH_CHUNK));
+  }
+
+  return jsonResponse(
+    {
+      ok: true,
+      upserted: uniqueEntries.length,
+      skipped,
+    },
+    200,
+    corsHeaders,
+  );
+}
+
 
 

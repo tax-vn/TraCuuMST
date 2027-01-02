@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import type {
+  AppSettings,
   CompanyEmailRecord,
   CompanyPhoneRecord,
   MemberPermissionRecord,
@@ -29,6 +30,7 @@ import {
   upsertMemberPermission,
 } from '../services/permissionsService';
 import { BulkContactImportPanel } from './BulkContactImportPanel';
+import { D1DirectoryPanel } from './D1DirectoryPanel';
 import {
   isValidEmailKey,
   normalizeEmailKey,
@@ -38,6 +40,7 @@ import {
 interface PermissionsModalProps {
   isOpen: boolean;
   adminEmail: string;
+  settings: AppSettings;
   onClose: () => void;
   onNotify: (type: 'ok' | 'err' | 'info', message: string) => void;
   onContactsImported?: (
@@ -47,7 +50,7 @@ interface PermissionsModalProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'paused';
-type AdminModalTab = 'permissions' | 'import';
+type AdminModalTab = 'permissions' | 'd1' | 'import';
 
 interface ToggleSwitchProps {
   checked: boolean;
@@ -86,6 +89,7 @@ const PermissionSwitch: React.FC<ToggleSwitchProps> = ({
 export const PermissionsModal: React.FC<PermissionsModalProps> = ({
   isOpen,
   adminEmail,
+  settings,
   onClose,
   onNotify,
   onContactsImported,
@@ -265,7 +269,7 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
         </div>
 
         {/* Thanh chuyển Tab */}
-        <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center gap-2">
+        <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setActiveTab('permissions')}
@@ -280,6 +284,18 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab('d1')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'd1'
+                ? 'border-blue-700 text-blue-700 bg-white rounded-t-md'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Kho D1 (586K+ DN · 0 VNĐ)
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('import')}
             className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
               activeTab === 'import'
@@ -287,14 +303,16 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
                 : 'border-transparent text-slate-600 hover:text-slate-900'
             }`}
           >
-            <Database className="w-3.5 h-3.5" />
-            Nạp danh bạ Email & SĐT (DBeaver)
+            <Mail className="w-3.5 h-3.5" />
+            Nạp danh bạ Email/SĐT (Firestore)
           </button>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {activeTab === 'import' ? (
+          {activeTab === 'd1' ? (
+            <D1DirectoryPanel settings={settings} onNotify={onNotify} />
+          ) : activeTab === 'import' ? (
             <BulkContactImportPanel
               adminEmail={adminEmail}
               onNotify={onNotify}

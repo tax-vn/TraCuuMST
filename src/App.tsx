@@ -74,6 +74,7 @@ import {
   fetchCompanyPhonesByMsts,
   saveCompanyContact,
 } from './services/contactDirectoryService';
+import { lookupMstFromD1 } from './services/d1DirectoryService';
 import { PRIMARY_ADMIN_EMAIL } from './utils/contactMasker';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
@@ -874,6 +875,22 @@ export default function App() {
         settings.cacheDays,
       );
 
+      // Tầng siêu tốc: kiểm tra Kho Cloudflare D1 (586K+ DN — 1 row read ~30ms, RBAC kiểm tra phía Worker)
+      if (!result && settings.provider !== 'gdt') {
+        const d1Hit = await lookupMstFromD1(v.mstChuan, settings).catch(() => null);
+        if (d1Hit) {
+          result = d1Hit.result;
+          await saveCachedResult(v.mstChuan, result).catch(() => {});
+          if (d1Hit.emailRecord) {
+            setInternalEmails((prev) => ({ ...prev, [v.mstChuan]: d1Hit.emailRecord! }));
+          }
+          if (d1Hit.phoneRecord) {
+            setInternalPhones((prev) => ({ ...prev, [v.mstChuan]: d1Hit.phoneRecord! }));
+          }
+          setDbRefreshToken((n) => n + 1);
+        }
+      }
+
       // Kiểm tra Kho Cơ sở dữ liệu MST dùng chung trên đám mây (hoạt động cả khi CHƯA đăng nhập)
       if (!result) {
         result = await getPublicMstRecord(
@@ -1627,6 +1644,7 @@ export default function App() {
         <PermissionsModal
           isOpen={permissionsOpen}
           adminEmail={user.email}
+          settings={settings}
           onClose={() => setPermissionsOpen(false)}
           onNotify={showToast}
           onContactsImported={handleContactsImported}

@@ -164,9 +164,15 @@ export interface WorkerHealthResponse {
   supportsDkkdPdfOcr?: boolean;
   supportsDkkdCronBuffer?: boolean;
   supportsMasothueEnrich?: boolean;
+  supportsD1Directory?: boolean;
   hasDkkdKv?: boolean;
   dkkdBufferCount?: number;
   lastDkkdCronAt?: string | null;
+  hasD1?: boolean;
+  d1TotalBusinesses?: number;
+  d1WithPhone?: number;
+  d1WithEmail?: number;
+  d1LastImportedAt?: string | null;
   timestamp: string;
   error?: string;
 }

@@ -38,6 +38,7 @@ import {
   saveCloudCachedMst,
 } from '../services/cloudSyncService';
 import { fetchTaxLookup } from '../services/taxApiClient';
+import { lookupMstFromD1 } from '../services/d1DirectoryService';
 import { LookupQueueEngine } from '../services/lookupQueue';
 import { validateAndNormalizeMst } from '../utils/mstValidator';
 import {
@@ -182,9 +183,17 @@ export const MstDatabaseView: React.FC<MstDatabaseViewProps> = ({
 
     setDirectSearching(true);
     try {
-      // 1. Thử tìm ngay trên Kho DB MST dùng chung trên đám mây (không cần đăng nhập)
-      let res = await getPublicMstRecord(v.mstChuan, settings.provider, 30);
-      // 2. Nếu Kho đám mây chưa có -> tra trực tiếp API thật (VietQR + Esgoo / Worker GDT)
+      // 1. Thử tìm siêu tốc trên Kho Cloudflare D1 (586K+ doanh nghiệp — 1 row read ~30ms)
+      let res = null;
+      const d1Hit = await lookupMstFromD1(v.mstChuan, settings).catch(() => null);
+      if (d1Hit) {
+        res = d1Hit.result;
+      }
+      // 2. Nếu D1 chưa gắn hoặc chưa có -> tìm trên Kho DB MST dùng chung trên Firestore
+      if (!res) {
+        res = await getPublicMstRecord(v.mstChuan, settings.provider, 30);
+      }
+      // 3. Nếu cả hai chưa có -> tra trực tiếp API thật (VietQR + Esgoo / Worker GDT)
       if (!res) {
         res = await fetchTaxLookup({
           mst: v.mstChuan,
