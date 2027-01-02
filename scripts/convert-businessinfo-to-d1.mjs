@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
- * Tra Cứu MST — Công cụ chuyển đổi CSV / JSON từ DBeaver (BusinessInfo) sang các gói SQL cho Cloudflare D1
+ * Tra Cứu MST — Công cụ chuyển đổi CSV / JSON / SQL từ DBeaver (BusinessInfo) sang các gói SQL cho Cloudflare D1
  *
  * Đặc điểm tối ưu gói MIỄN PHÍ (0 VNĐ) cho 586.450+ dòng:
- * 1. Streaming từng dòng (chạy siêu nhanh, tốn ít RAM, không phụ thuộc thư viện npm ngoài).
- * 2. Tự động chuẩn hóa & KHỬ TRÙNG LẶP MST tuyệt đối (gộp giữ lại SĐT, Email, Địa chỉ mới nhất không rỗng).
- * 3. Tự bỏ [NULL]/null/N/A và lưu ô rỗng dạng NULL (0 byte trong SQLite) để DB luôn nhỏ gọn dưới 500 MB.
- * 4. Tự động chia nhỏ thành từng gói 90.000 dòng (d1_batch_01.sql, d1_batch_02.sql, ...)
+ * 1. Streaming từng đoạn (chạy siêu nhanh, tốn ít RAM, không phụ thuộc thư viện npm ngoài).
+ * 2. Hỗ trợ trực tiếp file .sql xuất từ DBeaver (SQL Server N'...', multi-row INSERT, multi-line text, UTF-8 & UTF-16),
+ *    cũng như file .csv và .json.
+ * 3. Tự động chuẩn hóa & KHỬ TRÙNG LẶP MST tuyệt đối (gộp giữ lại SĐT, Email, Địa chỉ mới nhất không rỗng).
+ * 4. Tự bỏ [NULL]/null/N/A và lưu ô rỗng dạng NULL (0 byte trong SQLite) để DB luôn nhỏ gọn dưới 500 MB.
+ * 5. Tự động chia nhỏ thành từng gói 90.000 dòng (d1_batch_01.sql, d1_batch_02.sql, ...)
  *    để khớp hoàn hảo giới hạn 100.000 lượt ghi/ngày của Cloudflare D1 Free Tier.
  *
  * Cách dùng:
- *   node scripts/convert-businessinfo-to-d1.mjs path/to/BusinessInfo.csv --out ./d1-out --batch-rows 90000
+ *   node scripts/convert-businessinfo-to-d1.mjs BusinessInfo.sql --out d1-export --batch-rows 90000
  */
 
 import fs from 'node:fs';
@@ -39,9 +41,9 @@ function parseArgs(argv) {
     const token = argv[i];
     if (token === '--out' && argv[i + 1]) {
       args.outDir = argv[++i];
-    } else if (token === '--batch-rows' && argv[i + 1]) {
+    } else if ((token === '--batch-rows' || token === '--batch-size') && argv[i + 1]) {
       const n = Number(argv[++i]);
-      if (Number.isFinite(n) && n >= 1000 && n <= 200000) args.batchRows = Math.floor(n);
+      if (Number.isFinite(n) && n >= 1 && n <= 200000) args.batchRows = Math.floor(n);
     } else if (token === '--help' || token === '-h') {
       args.help = true;
     } else if (!args.input && !token.startsWith('--')) {
@@ -51,9 +53,24 @@ function parseArgs(argv) {
   return args;
 }
 
+function detectFileEncoding(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.alloc(4);
+    const bytesRead = fs.readSync(fd, buf, 0, 4, 0);
+    if (bytesRead >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      return 'utf16le';
+    }
+    return 'utf8';
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function normalizeHeader(h) {
   return String(h || '')
     .replace(/^\uFEFF/, '')
+    .replace(/^[\[\"`]|[\]\"`]$/g, '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/gi, 'd')
@@ -112,11 +129,11 @@ function normalizeEmail(raw) {
 }
 
 function normalizeDate(raw) {
-  const cleaned = cleanCell(raw, 40);
+  const cleaned = cleanCell(raw, 60);
   if (!cleaned) return '';
-  const iso = cleaned.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const iso = cleaned.match(/(\d{4})-(\d{2})-(\d{2})/);
   if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
-  const dmy = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  const dmy = cleaned.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
   if (dmy) return `${dmy[1].padStart(2, '0')}/${dmy[2].padStart(2, '0')}/${dmy[3]}`;
   return cleaned.slice(0, 24);
 }
@@ -252,9 +269,316 @@ function mergeRecord(existing, incoming) {
   };
 }
 
+function pushRowFromCols(cols, colMap, dedupMap, stats) {
+  stats.totalInput += 1;
+  const mst = normalizeMst(cols[colMap.mst]);
+  if (!mst) {
+    stats.invalidMst += 1;
+    return;
+  }
+
+  const rec = {
+    mst,
+    ten: colMap.ten !== -1 ? cleanCell(cols[colMap.ten], 280) : '',
+    diaChi: colMap.diaChi !== -1 ? cleanCell(cols[colMap.diaChi], 420) : '',
+    daiDien: colMap.daiDien !== -1 ? cleanCell(cols[colMap.daiDien], 140) : '',
+    tinhTrang: colMap.tinhTrang !== -1 ? cleanCell(cols[colMap.tinhTrang], 180) : '',
+    loaiHinh: colMap.loaiHinh !== -1 ? cleanCell(cols[colMap.loaiHinh], 110) : '',
+    ngayDk: colMap.ngayDk !== -1 ? normalizeDate(cols[colMap.ngayDk]) : '',
+    nganhNghe: colMap.nganhNghe !== -1 ? cleanCell(cols[colMap.nganhNghe], 240) : '',
+    coQuanThue: colMap.coQuanThue !== -1 ? cleanCell(cols[colMap.coQuanThue], 160) : '',
+    email: colMap.email !== -1 ? normalizeEmail(cols[colMap.email]) : '',
+    phone: colMap.phone !== -1 ? normalizePhone(cols[colMap.phone]) : '',
+    updatedAt: colMap.updatedAt !== -1 ? cleanCell(cols[colMap.updatedAt], 32) : '',
+  };
+
+  const existing = dedupMap.get(mst);
+  if (existing) stats.duplicatesMerged += 1;
+  dedupMap.set(mst, mergeRecord(existing, rec));
+}
+
+function parseSqlUnquotedToken(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed || /^null$/i.test(trimmed)) return '';
+  return trimmed;
+}
+
+function parseInsertHeaderColumns(headerSql) {
+  // Lấy danh sách cột trong dấu (...) nằm trước từ khóa VALUES
+  const openIdx = headerSql.indexOf('(');
+  const closeIdx = headerSql.lastIndexOf(')');
+  if (openIdx === -1 || closeIdx === -1 || closeIdx <= openIdx) {
+    return null;
+  }
+  const inner = headerSql.slice(openIdx + 1, closeIdx);
+  return inner
+    .split(',')
+    .map((part) => part.trim().replace(/^[\[\"`]|[\]\"`]$/g, '').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Bộ đọc streaming cho file .sql xuất từ DBeaver (SQL Server / PostgreSQL / MySQL / SQLite):
+ * - Đọc theo từng khối 1 MB nên không tốn RAM dù file .sql nặng 300–600 MB.
+ * - Hỗ trợ chuỗi N'...', chuỗi có dấu xuống dòng, dấu nháy đơn thoát '' ('' -> '), multi-row VALUES (...),(...),
+ *   comment -- / /* ... *\/ và các hàm như CAST('...' AS DateTime).
+ */
+async function readRowsFromSql(filePath, dedupMap, stats) {
+  const encoding = detectFileEncoding(filePath);
+  const stream = fs.createReadStream(filePath, { encoding, highWaterMark: 1024 * 1024 });
+
+  // Trạng thái máy phân tích ký tự
+  // mode: 'SEEK_INSERT' | 'READ_HEADER' | 'SEEK_TUPLE' | 'IN_TUPLE'
+  let mode = 'SEEK_INSERT';
+  let inLineComment = false;
+  let inBlockComment = false;
+  let prevChar = '';
+
+  let wordBuf = '';
+  let headerBuf = '';
+  let headerParenDepth = 0;
+  let colMap = null;
+  let loggedCols = false;
+
+  // Trạng thái khi đang đọc 1 bộ giá trị (...) trong VALUES
+  let tupleValues = [];
+  let curToken = '';
+  let inString = false;
+  let pendingQuote = false;
+  let hasString = false;
+  let nestedParen = 0;
+  let tupleCount = 0;
+
+  const finalizeTuple = () => {
+    const val = hasString ? curToken : parseSqlUnquotedToken(curToken);
+    tupleValues.push(val);
+    if (colMap) {
+      pushRowFromCols(tupleValues, colMap, dedupMap, stats);
+      tupleCount += 1;
+      if (tupleCount % 100000 === 0) {
+        console.log(`  ... đã xử lý ${tupleCount.toLocaleString('vi-VN')} dòng SQL (MST duy nhất hiện tại: ${dedupMap.size.toLocaleString('vi-VN')})`);
+      }
+    }
+    tupleValues = [];
+    curToken = '';
+    hasString = false;
+    nestedParen = 0;
+    mode = 'SEEK_TUPLE';
+  };
+
+  const isWordChar = (c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_';
+
+  for await (const chunk of stream) {
+    const len = chunk.length;
+    for (let i = 0; i < len; i++) {
+      let ch = chunk[i];
+
+      // 1) Đang ở trong chuỗi '...' của 1 giá trị tuple
+      if (mode === 'IN_TUPLE' && inString) {
+        if (pendingQuote) {
+          if (ch === "'") {
+            // Dấu nháy đơn thoát '' -> 1 ký tự '
+            curToken += "'";
+            pendingQuote = false;
+            continue;
+          }
+          // Dấu ' trước đó là đóng chuỗi; tiếp tục xử lý ký tự hiện tại bên ngoài chuỗi
+          inString = false;
+          pendingQuote = false;
+        } else {
+          if (ch === "'") {
+            pendingQuote = true;
+          } else {
+            curToken += ch;
+          }
+          continue;
+        }
+      }
+
+      // 2) Đang bỏ qua comment -- hoặc /* ... */
+      if (inLineComment) {
+        if (ch === '\n') inLineComment = false;
+        prevChar = ch;
+        continue;
+      }
+      if (inBlockComment) {
+        if (prevChar === '*' && ch === '/') {
+          inBlockComment = false;
+          prevChar = '';
+        } else {
+          prevChar = ch;
+        }
+        continue;
+      }
+
+      // 3) Phát hiện bắt đầu comment bên ngoài chuỗi
+      if (mode !== 'IN_TUPLE') {
+        if (prevChar === '-' && ch === '-') {
+          // Xóa dấu '-' vừa ghi vào headerBuf nếu đang đọc header
+          if (mode === 'READ_HEADER' && headerBuf.endsWith('-')) {
+            headerBuf = headerBuf.slice(0, -1);
+          }
+          inLineComment = true;
+          wordBuf = '';
+          prevChar = '';
+          continue;
+        }
+        if (prevChar === '/' && ch === '*') {
+          if (mode === 'READ_HEADER' && headerBuf.endsWith('/')) {
+            headerBuf = headerBuf.slice(0, -1);
+          }
+          inBlockComment = true;
+          wordBuf = '';
+          prevChar = '';
+          continue;
+        }
+      }
+
+      // 4) Xử lý theo từng trạng thái
+      if (mode === 'SEEK_INSERT') {
+        if (isWordChar(ch)) {
+          wordBuf += ch;
+        } else {
+          if (wordBuf.toUpperCase() === 'INSERT') {
+            mode = 'READ_HEADER';
+            headerBuf = 'INSERT' + ch;
+            headerParenDepth = ch === '(' ? 1 : 0;
+            wordBuf = '';
+          } else {
+            wordBuf = '';
+          }
+        }
+        prevChar = ch;
+        continue;
+      }
+
+      if (mode === 'READ_HEADER') {
+        headerBuf += ch;
+        if (ch === '(') headerParenDepth += 1;
+        else if (ch === ')' && headerParenDepth > 0) headerParenDepth -= 1;
+
+        if (isWordChar(ch)) {
+          wordBuf += ch;
+        } else {
+          if (headerParenDepth === 0 && wordBuf.toUpperCase() === 'VALUES') {
+            const headers = parseInsertHeaderColumns(headerBuf);
+            if (!headers || headers.length === 0) {
+              throw new Error(
+                'File .sql không có danh sách tên cột sau tên bảng (VD: INSERT INTO BusinessInfo (BusinessCode, ...) VALUES ...). Trong DBeaver, vui lòng bật tùy chọn "Include column names" khi xuất SQL hoặc xuất sang CSV (Header = top).',
+              );
+            }
+            colMap = detectColumnIndices(headers);
+            if (colMap.mst === -1) {
+              throw new Error(
+                `Không tìm thấy cột Mã số thuế trong câu lệnh INSERT của file .sql. Các cột đọc được: ${headers.slice(0, 15).join(', ')}`,
+              );
+            }
+            if (!loggedCols) {
+              console.log('Đã nhận diện cột SQL:', colMap);
+              loggedCols = true;
+            }
+            mode = 'SEEK_TUPLE';
+            headerBuf = '';
+            wordBuf = '';
+            // Nếu ký tự kết thúc từ khóa VALUES chính là '(' (VD: VALUES(...)) thì vào tuple luôn
+            if (ch === '(') {
+              tupleValues = [];
+              curToken = '';
+              inString = false;
+              pendingQuote = false;
+              hasString = false;
+              nestedParen = 0;
+              mode = 'IN_TUPLE';
+            }
+          } else {
+            wordBuf = '';
+          }
+        }
+        prevChar = ch;
+        continue;
+      }
+
+      if (mode === 'SEEK_TUPLE') {
+        if (ch === '(') {
+          tupleValues = [];
+          curToken = '';
+          inString = false;
+          pendingQuote = false;
+          hasString = false;
+          nestedParen = 0;
+          wordBuf = '';
+          mode = 'IN_TUPLE';
+        } else if (ch === ';') {
+          wordBuf = '';
+          mode = 'SEEK_INSERT';
+        } else if (isWordChar(ch)) {
+          wordBuf += ch;
+        } else {
+          // Phòng trường hợp 2 lệnh INSERT liên tiếp không có dấu ';' ở giữa
+          if (wordBuf.toUpperCase() === 'INSERT') {
+            mode = 'READ_HEADER';
+            headerBuf = 'INSERT' + ch;
+            headerParenDepth = ch === '(' ? 1 : 0;
+            wordBuf = '';
+          } else {
+            wordBuf = '';
+          }
+        }
+        prevChar = ch;
+        continue;
+      }
+
+      if (mode === 'IN_TUPLE') {
+        if (ch === "'") {
+          if (nestedParen === 0) {
+            // Bỏ tiền tố N của SQL Server Unicode literal: N'...'
+            if (curToken.trim().toUpperCase() === 'N') {
+              curToken = '';
+            }
+            hasString = true;
+          }
+          inString = true;
+          pendingQuote = false;
+        } else if (ch === '(') {
+          nestedParen += 1;
+          curToken += ch;
+        } else if (ch === ')') {
+          if (nestedParen > 0) {
+            nestedParen -= 1;
+            curToken += ch;
+          } else {
+            finalizeTuple();
+          }
+        } else if (ch === ',' && nestedParen === 0) {
+          const val = hasString ? curToken : parseSqlUnquotedToken(curToken);
+          tupleValues.push(val);
+          curToken = '';
+          hasString = false;
+        } else {
+          curToken += ch;
+        }
+        prevChar = ch;
+      }
+    }
+  }
+
+  // Trường hợp kết thúc file ngay sau dấu ')' cuối cùng với pendingQuote (không xảy ra trong SQL chuẩn nhưng xử lý an toàn)
+  if (mode === 'IN_TUPLE' && inString && pendingQuote) {
+    inString = false;
+    pendingQuote = false;
+  }
+
+  if (stats.totalInput === 0) {
+    throw new Error(
+      'Không đọc được câu lệnh INSERT INTO ... VALUES (...) nào trong file .sql. Vui lòng kiểm tra lại file xuất từ DBeaver.',
+    );
+  }
+}
+
 async function readRowsFromCsv(filePath, dedupMap, stats) {
+  const encoding = detectFileEncoding(filePath);
   const rl = readline.createInterface({
-    input: fs.createReadStream(filePath, { encoding: 'utf8' }),
+    input: fs.createReadStream(filePath, { encoding }),
     crlfDelay: Infinity,
   });
 
@@ -264,7 +588,7 @@ async function readRowsFromCsv(filePath, dedupMap, stats) {
 
   const processRecordLine = (fullLine) => {
     if (!colMap) {
-      // Tự nhận diện dấu phẩy hoặc chấm phẩy
+      // Tự nhận diện dấu phẩy, chấm phẩy hoặc tab
       const commas = (fullLine.match(/,/g) || []).length;
       const semis = (fullLine.match(/;/g) || []).length;
       const tabs = (fullLine.match(/\t/g) || []).length;
@@ -282,32 +606,8 @@ async function readRowsFromCsv(filePath, dedupMap, stats) {
       return;
     }
 
-    stats.totalInput += 1;
     const cols = parseCsvLine(fullLine, delimiter);
-    const mst = normalizeMst(cols[colMap.mst]);
-    if (!mst) {
-      stats.invalidMst += 1;
-      return;
-    }
-
-    const rec = {
-      mst,
-      ten: colMap.ten !== -1 ? cleanCell(cols[colMap.ten], 280) : '',
-      diaChi: colMap.diaChi !== -1 ? cleanCell(cols[colMap.diaChi], 420) : '',
-      daiDien: colMap.daiDien !== -1 ? cleanCell(cols[colMap.daiDien], 140) : '',
-      tinhTrang: colMap.tinhTrang !== -1 ? cleanCell(cols[colMap.tinhTrang], 180) : '',
-      loaiHinh: colMap.loaiHinh !== -1 ? cleanCell(cols[colMap.loaiHinh], 110) : '',
-      ngayDk: colMap.ngayDk !== -1 ? normalizeDate(cols[colMap.ngayDk]) : '',
-      nganhNghe: colMap.nganhNghe !== -1 ? cleanCell(cols[colMap.nganhNghe], 240) : '',
-      coQuanThue: colMap.coQuanThue !== -1 ? cleanCell(cols[colMap.coQuanThue], 160) : '',
-      email: colMap.email !== -1 ? normalizeEmail(cols[colMap.email]) : '',
-      phone: colMap.phone !== -1 ? normalizePhone(cols[colMap.phone]) : '',
-      updatedAt: colMap.updatedAt !== -1 ? cleanCell(cols[colMap.updatedAt], 32) : '',
-    };
-
-    const existing = dedupMap.get(mst);
-    if (existing) stats.duplicatesMerged += 1;
-    dedupMap.set(mst, mergeRecord(existing, rec));
+    pushRowFromCols(cols, colMap, dedupMap, stats);
   };
 
   for await (const rawLine of rl) {
@@ -327,7 +627,8 @@ async function readRowsFromCsv(filePath, dedupMap, stats) {
 }
 
 async function readRowsFromJson(filePath, dedupMap, stats) {
-  const text = await fs.promises.readFile(filePath, 'utf8');
+  const encoding = detectFileEncoding(filePath);
+  const text = await fs.promises.readFile(filePath, encoding);
   const parsed = JSON.parse(text);
   let arr = [];
   if (Array.isArray(parsed)) {
@@ -347,47 +648,10 @@ async function readRowsFromJson(filePath, dedupMap, stats) {
   }
   console.log('Đã nhận diện cột JSON:', colMap);
 
-  const keyAt = (idx) => (idx >= 0 ? headers[idx] : '');
-  const kMst = keyAt(colMap.mst);
-  const kTen = keyAt(colMap.ten);
-  const kDiaChi = keyAt(colMap.diaChi);
-  const kDaiDien = keyAt(colMap.daiDien);
-  const kTinhTrang = keyAt(colMap.tinhTrang);
-  const kLoaiHinh = keyAt(colMap.loaiHinh);
-  const kNgayDk = keyAt(colMap.ngayDk);
-  const kNganhNghe = keyAt(colMap.nganhNghe);
-  const kCoQuanThue = keyAt(colMap.coQuanThue);
-  const kEmail = keyAt(colMap.email);
-  const kPhone = keyAt(colMap.phone);
-  const kUpdatedAt = keyAt(colMap.updatedAt);
-
   for (const row of arr) {
     if (!row || typeof row !== 'object') continue;
-    stats.totalInput += 1;
-    const mst = normalizeMst(row[kMst]);
-    if (!mst) {
-      stats.invalidMst += 1;
-      continue;
-    }
-
-    const rec = {
-      mst,
-      ten: kTen ? cleanCell(row[kTen], 280) : '',
-      diaChi: kDiaChi ? cleanCell(row[kDiaChi], 420) : '',
-      daiDien: kDaiDien ? cleanCell(row[kDaiDien], 140) : '',
-      tinhTrang: kTinhTrang ? cleanCell(row[kTinhTrang], 180) : '',
-      loaiHinh: kLoaiHinh ? cleanCell(row[kLoaiHinh], 110) : '',
-      ngayDk: kNgayDk ? normalizeDate(row[kNgayDk]) : '',
-      nganhNghe: kNganhNghe ? cleanCell(row[kNganhNghe], 240) : '',
-      coQuanThue: kCoQuanThue ? cleanCell(row[kCoQuanThue], 160) : '',
-      email: kEmail ? normalizeEmail(row[kEmail]) : '',
-      phone: kPhone ? normalizePhone(row[kPhone]) : '',
-      updatedAt: kUpdatedAt ? cleanCell(row[kUpdatedAt], 32) : '',
-    };
-
-    const existing = dedupMap.get(mst);
-    if (existing) stats.duplicatesMerged += 1;
-    dedupMap.set(mst, mergeRecord(existing, rec));
+    const cols = headers.map((h) => row[h]);
+    pushRowFromCols(cols, colMap, dedupMap, stats);
   }
 }
 
@@ -395,7 +659,7 @@ async function main() {
   const args = parseArgs(process.argv);
   if (args.help || !args.input) {
     console.log(
-      'Cách dùng: node scripts/convert-businessinfo-to-d1.mjs <file.csv|file.json> [--out d1-export] [--batch-rows 90000]',
+      'Cách dùng: node scripts/convert-businessinfo-to-d1.mjs <file.sql|file.csv|file.json> [--out d1-export] [--batch-rows 90000]',
     );
     process.exit(args.help ? 0 : 1);
   }
@@ -413,6 +677,8 @@ async function main() {
   console.log(`Đang đọc và khử trùng lặp MST từ: ${inputPath} ...`);
   if (ext === '.json') {
     await readRowsFromJson(inputPath, dedupMap, stats);
+  } else if (ext === '.sql') {
+    await readRowsFromSql(inputPath, dedupMap, stats);
   } else {
     await readRowsFromCsv(inputPath, dedupMap, stats);
   }

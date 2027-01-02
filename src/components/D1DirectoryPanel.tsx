@@ -81,11 +81,224 @@ function cleanCellValue(raw: unknown): string {
   return text;
 }
 
+function parseSqlInsertTextToRows(sqlText: string): Record<string, unknown>[] {
+  const rows: Record<string, unknown>[] = [];
+  const len = sqlText.length;
+  let mode: 'SEEK_INSERT' | 'READ_HEADER' | 'SEEK_TUPLE' | 'IN_TUPLE' = 'SEEK_INSERT';
+  let inLineComment = false;
+  let inBlockComment = false;
+  let prevChar = '';
+  let wordBuf = '';
+  let headerBuf = '';
+  let headerParenDepth = 0;
+  let headers: string[] = [];
+
+  let tupleValues: string[] = [];
+  let curToken = '';
+  let inString = false;
+  let pendingQuote = false;
+  let hasString = false;
+  let nestedParen = 0;
+
+  const isWordChar = (c: string) =>
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_';
+
+  const parseUnquoted = (raw: string) => {
+    const t = raw.trim();
+    return !t || /^null$/i.test(t) ? '' : t;
+  };
+
+  const emitTuple = () => {
+    const val = hasString ? curToken : parseUnquoted(curToken);
+    tupleValues.push(val);
+    if (headers.length > 0) {
+      const obj: Record<string, unknown> = {};
+      for (let idx = 0; idx < headers.length; idx++) {
+        obj[headers[idx]] = tupleValues[idx] ?? '';
+      }
+      rows.push(obj);
+    }
+    tupleValues = [];
+    curToken = '';
+    hasString = false;
+    nestedParen = 0;
+    mode = 'SEEK_TUPLE';
+  };
+
+  for (let i = 0; i < len; i++) {
+    const ch = sqlText[i];
+
+    if (mode === 'IN_TUPLE' && inString) {
+      if (pendingQuote) {
+        if (ch === "'") {
+          curToken += "'";
+          pendingQuote = false;
+          continue;
+        }
+        inString = false;
+        pendingQuote = false;
+      } else {
+        if (ch === "'") {
+          pendingQuote = true;
+        } else {
+          curToken += ch;
+        }
+        continue;
+      }
+    }
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      prevChar = ch;
+      continue;
+    }
+    if (inBlockComment) {
+      if (prevChar === '*' && ch === '/') {
+        inBlockComment = false;
+        prevChar = '';
+      } else {
+        prevChar = ch;
+      }
+      continue;
+    }
+
+    if (mode !== 'IN_TUPLE') {
+      if (prevChar === '-' && ch === '-') {
+        if (mode === 'READ_HEADER' && headerBuf.endsWith('-')) headerBuf = headerBuf.slice(0, -1);
+        inLineComment = true;
+        wordBuf = '';
+        prevChar = '';
+        continue;
+      }
+      if (prevChar === '/' && ch === '*') {
+        if (mode === 'READ_HEADER' && headerBuf.endsWith('/')) headerBuf = headerBuf.slice(0, -1);
+        inBlockComment = true;
+        wordBuf = '';
+        prevChar = '';
+        continue;
+      }
+    }
+
+    if (mode === 'SEEK_INSERT') {
+      if (isWordChar(ch)) {
+        wordBuf += ch;
+      } else {
+        if (wordBuf.toUpperCase() === 'INSERT') {
+          mode = 'READ_HEADER';
+          headerBuf = `INSERT${ch}`;
+          headerParenDepth = ch === '(' ? 1 : 0;
+        }
+        wordBuf = '';
+      }
+      prevChar = ch;
+      continue;
+    }
+
+    if (mode === 'READ_HEADER') {
+      headerBuf += ch;
+      if (ch === '(') headerParenDepth += 1;
+      else if (ch === ')' && headerParenDepth > 0) headerParenDepth -= 1;
+
+      if (isWordChar(ch)) {
+        wordBuf += ch;
+      } else {
+        if (headerParenDepth === 0 && wordBuf.toUpperCase() === 'VALUES') {
+          const openIdx = headerBuf.indexOf('(');
+          const closeIdx = headerBuf.lastIndexOf(')');
+          if (openIdx !== -1 && closeIdx > openIdx) {
+            headers = headerBuf
+              .slice(openIdx + 1, closeIdx)
+              .split(',')
+              .map((part) => part.trim().replace(/^[\["`]|[\]"`]$/g, '').trim())
+              .filter(Boolean);
+          }
+          mode = ch === '(' ? 'IN_TUPLE' : 'SEEK_TUPLE';
+          headerBuf = '';
+          wordBuf = '';
+          if (ch === '(') {
+            tupleValues = [];
+            curToken = '';
+            inString = false;
+            pendingQuote = false;
+            hasString = false;
+            nestedParen = 0;
+          }
+        } else {
+          wordBuf = '';
+        }
+      }
+      prevChar = ch;
+      continue;
+    }
+
+    if (mode === 'SEEK_TUPLE') {
+      if (ch === '(') {
+        tupleValues = [];
+        curToken = '';
+        inString = false;
+        pendingQuote = false;
+        hasString = false;
+        nestedParen = 0;
+        wordBuf = '';
+        mode = 'IN_TUPLE';
+      } else if (ch === ';') {
+        wordBuf = '';
+        mode = 'SEEK_INSERT';
+      } else if (isWordChar(ch)) {
+        wordBuf += ch;
+      } else {
+        if (wordBuf.toUpperCase() === 'INSERT') {
+          mode = 'READ_HEADER';
+          headerBuf = `INSERT${ch}`;
+          headerParenDepth = ch === '(' ? 1 : 0;
+        }
+        wordBuf = '';
+      }
+      prevChar = ch;
+      continue;
+    }
+
+    if (mode === 'IN_TUPLE') {
+      if (ch === "'") {
+        if (nestedParen === 0) {
+          if (curToken.trim().toUpperCase() === 'N') curToken = '';
+          hasString = true;
+        }
+        inString = true;
+        pendingQuote = false;
+      } else if (ch === '(') {
+        nestedParen += 1;
+        curToken += ch;
+      } else if (ch === ')') {
+        if (nestedParen > 0) {
+          nestedParen -= 1;
+          curToken += ch;
+        } else {
+          emitTuple();
+        }
+      } else if (ch === ',' && nestedParen === 0) {
+        const val = hasString ? curToken : parseUnquoted(curToken);
+        tupleValues.push(val);
+        curToken = '';
+        hasString = false;
+      } else {
+        curToken += ch;
+      }
+      prevChar = ch;
+    }
+  }
+
+  return rows;
+}
+
 async function parseD1UploadFile(file: File): Promise<ParsedD1File> {
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   let rows: Record<string, unknown>[] = [];
 
-  if (ext === 'json') {
+  if (ext === 'sql') {
+    const text = await file.text();
+    rows = parseSqlInsertTextToRows(text);
+  } else if (ext === 'json') {
     const text = await file.text();
     const parsed = JSON.parse(text) as unknown;
     if (Array.isArray(parsed)) {
@@ -569,21 +782,21 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
           <div className="p-4 space-y-3.5 text-xs text-slate-700 border-t border-slate-200">
             <div className="space-y-1">
               <div className="font-semibold text-slate-900">
-                Bước 1. Xuất bảng <span className="font-mono">BusinessInfo</span> ra CSV UTF-8 từ DBeaver
+                Bước 1. Đặt file <span className="font-mono">BusinessInfo.sql</span> (hoặc <span className="font-mono">.csv</span>) đã xuất từ DBeaver vào thư mục dự án
               </div>
               <p className="text-[11px] text-slate-600 leading-relaxed">
-                Trong DBeaver → chuột phải bảng <span className="font-mono">BusinessInfo</span> → <strong>Export Data → CSV</strong> → bật <strong>Header = top</strong>, Encoding <strong>UTF-8</strong>, lưu thành <span className="font-mono">BusinessInfo.csv</span> vào thư mục dự án (hoặc giữ nguyên file JSON đã xuất đều được).
+                Hệ thống hỗ trợ trực tiếp cả file <strong>.sql</strong> (SQL Server từ DBeaver), <strong>.csv</strong> và <strong>.json</strong>. Chép file đã xuất vào chung thư mục chứa dự án (nếu tên file khác, chỉ cần đổi tên trong lệnh Bước 2).
               </p>
             </div>
 
             <div className="space-y-2">
               <div className="font-semibold text-slate-900">
-                Bước 2. Chạy script khử trùng MST &amp; chia tự động thành các gói 90.000 dòng
+                Bước 2. Chạy lệnh tự lọc trùng MST &amp; chia gói 90.000 dòng chuẩn Cloudflare D1
               </div>
               <CommandRow
                 id="cmd-convert"
-                label="Tự lọc trùng MST, đổi [NULL] thành NULL (0 byte) và xuất d1_batch_01.sql → d1_batch_07.sql:"
-                command="node scripts/convert-businessinfo-to-d1.mjs BusinessInfo.csv --out d1-export"
+                label="Tự đọc file .sql của DBeaver, khử trùng MST, bỏ [NULL] và sinh ra d1_batch_01.sql → d1_batch_07.sql:"
+                command="node scripts/convert-businessinfo-to-d1.mjs BusinessInfo.sql --out d1-export"
                 copiedId={copiedId}
                 onCopy={handleCopyCommand}
               />
@@ -595,7 +808,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
               </div>
               <CommandRow
                 id="cmd-create"
-                label="3a. Tạo database D1 miễn phí (copy database_id trả về dán vào wrangler.toml hoặc gắn trên Cloudflare Dashboard → Settings → Bindings → Add D1 tên MST_D1):"
+                label="3a. Tạo database D1 miễn phí (sau đó mở Cloudflare Dashboard → Workers → tracuumst → Settings → Bindings → Add → D1 Database, đặt Variable name là MST_D1 và chọn tracuumst-db):"
                 command="npx wrangler d1 create tracuumst-db"
                 copiedId={copiedId}
                 onCopy={handleCopyCommand}
@@ -615,14 +828,14 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
               </div>
               <CommandRow
                 id="cmd-batch"
-                label="Chạy d1_batch_01.sql hôm nay, d1_batch_02.sql ngày mai... (hoặc chạy liền cả 7 gói trong 2 phút nếu dùng gói Workers Paid $5/tháng):"
+                label="Ngày 1 chạy d1_batch_01.sql, Ngày 2 đổi thành d1_batch_02.sql... cho tới gói cuối cùng:"
                 command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_batch_01.sql"
                 copiedId={copiedId}
                 onCopy={handleCopyCommand}
               />
               <CommandRow
                 id="cmd-meta"
-                label="Sau khi nạp xong gói cuối cùng, cập nhật bộ đếm tổng để hiển thị trên App:"
+                label="Sau khi nạp xong gói cuối cùng, chạy lệnh này để cập nhật tổng số DN hiển thị trên App:"
                 command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_update_meta.sql"
                 copiedId={copiedId}
                 onCopy={handleCopyCommand}
@@ -641,7 +854,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
               Phần 2 — Nạp bổ sung nhanh trên trình duyệt (file cập nhật nhỏ ≤ 30.000 dòng)
             </h4>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Phù hợp khi bạn cần nạp thêm danh sách doanh nghiệp mới phát sinh (CSV, JSON, Excel). Hệ thống tự khử trùng MST và chỉ ghi đè các trường có dữ liệu mới.
+              Phù hợp khi bạn cần nạp thêm danh sách doanh nghiệp mới phát sinh (SQL, CSV, JSON, Excel). Hệ thống tự khử trùng MST và chỉ ghi đè các trường có dữ liệu mới.
             </p>
           </div>
           {parsedFile && !importing && (
@@ -659,7 +872,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
         <input
           ref={fileInputRef}
           type="file"
-          accept=".csv,.json,.xlsx,.xls,.txt"
+          accept=".sql,.csv,.json,.xlsx,.xls,.txt"
           className="hidden"
           onChange={(e) => void handleFileChange(e.target.files?.[0])}
         />
@@ -678,7 +891,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
               <div className="space-y-1.5">
                 <FileSpreadsheet className="w-7 h-7 text-blue-700 mx-auto" />
                 <div className="text-xs font-semibold text-slate-800">
-                  Nhấn để chọn tệp CSV / JSON / Excel nạp bổ sung vào D1
+                  Nhấn để chọn tệp SQL / CSV / JSON / Excel nạp bổ sung vào D1
                 </div>
                 <div className="text-[11px] text-slate-500">
                   Hỗ trợ sẵn cấu trúc bảng <span className="font-mono">BusinessInfo</span> của DBeaver · Giữ nguyên số 0 đầu của MST và SĐT
