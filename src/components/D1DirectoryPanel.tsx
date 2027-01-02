@@ -16,12 +16,13 @@ import {
   ChevronDown,
   ChevronUp,
   Info,
-  Sparkles,
+  Calculator,
 } from 'lucide-react';
 import type { AppSettings } from '../types';
 import {
   fetchD1Stats,
   importBusinessesToD1,
+  recountD1Stats,
   resetD1AvailabilityCache,
   type D1ImportProgress,
   type D1ImportRowInput,
@@ -398,8 +399,10 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
 
   const [stats, setStats] = useState<D1StatsResponse | null>(null);
   const [loadingStats, setLoadingStats] = useState(true);
+  const [recounting, setRecounting] = useState(false);
+  const [recountHint, setRecountHint] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [showCliGuide, setShowCliGuide] = useState(true);
+  const [showCliGuide, setShowCliGuide] = useState(false);
   const [showExtraCols, setShowExtraCols] = useState(false);
 
   // State nạp delta trực tiếp từ trình duyệt
@@ -438,6 +441,29 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
   useEffect(() => {
     void loadStats(false);
   }, [loadStats]);
+
+  const handleRecountStats = async () => {
+    setRecounting(true);
+    setRecountHint('');
+    try {
+      const res = await recountD1Stats(settings);
+      if (res.ok) {
+        setStats(res);
+        onNotify(
+          'ok',
+          `Đã đồng bộ lại bộ đếm D1 thực tế: ${res.totalBusinesses.toLocaleString('vi-VN')} DN.`,
+        );
+      } else if (res.unsupportedByWorker) {
+        setRecountHint(
+          'Cloudflare Worker đang chạy phiên bản cũ nên chưa có nút đếm tự động. Bạn có thể deploy lại file cloudflare-worker/worker.js hoặc chạy lệnh SQL bên dưới trong D1 Studio để cập nhật đúng tổng số dòng.',
+        );
+      } else {
+        onNotify('err', res.error || 'Không thể đếm lại bộ đếm D1.');
+      }
+    } finally {
+      setRecounting(false);
+    }
+  };
 
   const handleCopyCommand = async (id: string, text: string) => {
     try {
@@ -657,23 +683,41 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
             </div>
             <div>
               <h4 className="text-xs font-semibold text-slate-900">
-                Kho dữ liệu MST trên Cloudflare D1 (Binding: <span className="font-mono">MST_D1</span>)
+                Kho dữ liệu MST trên Cloudflare D1 (<span className="font-mono">MST_D1</span>)
               </h4>
               <p className="text-[11px] text-slate-500">
-                Tra cứu 586.000+ doanh nghiệp trong ~50ms, giữ gói miễn phí 0 VNĐ và tự khử trùng MST tuyệt đối.
+                Kho tra cứu doanh nghiệp, Email &amp; Số điện thoại dùng chung, tự gộp dữ liệu mới khi tra cứu.
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            disabled={loadingStats}
-            onClick={() => void loadStats(true)}
-            className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
-            Kiểm tra D1
-          </button>
+          <div className="flex items-center gap-2">
+            {stats?.hasD1 && !stats.schemaMissing && (
+              <button
+                type="button"
+                disabled={recounting || loadingStats}
+                onClick={() => void handleRecountStats()}
+                title="Đếm trực tiếp bảng businesses trong D1 và đồng bộ lại số liệu hiển thị"
+                className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {recounting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Calculator className="w-3.5 h-3.5" />
+                )}
+                Đếm lại thực tế
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={loadingStats}
+              onClick={() => void loadStats(true)}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingStats ? 'animate-spin' : ''}`} />
+              Kiểm tra D1
+            </button>
+          </div>
         </div>
 
         {loadingStats ? (
@@ -688,7 +732,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <span>
                   Đã gắn binding <span className="font-mono font-semibold">MST_D1</span> nhưng chưa tạo bảng{' '}
-                  <span className="font-mono">businesses</span>. Hãy chạy lệnh Bước 3 bên dưới để khởi tạo bảng.
+                  <span className="font-mono">businesses</span>. Mở mục hướng dẫn CLI bên dưới để khởi tạo bảng.
                 </span>
               </div>
             ) : (
@@ -720,12 +764,34 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
                 </div>
               </div>
             )}
-            {stats.lastImportedAt && (
-              <div className="text-[11px] text-slate-500">
-                Cập nhật gần nhất:{' '}
-                <span className="font-mono text-slate-700">
-                  {new Date(stats.lastImportedAt).toLocaleString('vi-VN')}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>
+                Bộ đếm đọc từ bảng <span className="font-mono text-slate-700">d1_meta</span>. Nếu vừa nạp thêm gói SQL qua CLI, bấm <strong>Đếm lại thực tế</strong> để cập nhật đúng số dòng hiện có.
+              </span>
+              {stats.lastImportedAt && (
+                <span className="shrink-0">
+                  Cập nhật:{' '}
+                  <span className="font-mono text-slate-700">
+                    {new Date(stats.lastImportedAt).toLocaleString('vi-VN')}
+                  </span>
                 </span>
+              )}
+            </div>
+
+            {recountHint && (
+              <div className="p-3 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                <div className="flex items-start gap-2">
+                  <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>{recountHint}</span>
+                </div>
+                <CommandRow
+                  id="cmd-recount-sql"
+                  label="Hoặc chạy trực tiếp trong tab Query của Cloudflare D1 Studio:"
+                  command="INSERT OR REPLACE INTO d1_meta (k, v) SELECT 'total_businesses', CAST(COUNT(*) AS TEXT) FROM businesses; INSERT OR REPLACE INTO d1_meta (k, v) SELECT 'with_phone', CAST(SUM(CASE WHEN phone IS NOT NULL AND TRIM(phone) != '' THEN 1 ELSE 0 END) AS TEXT) FROM businesses; INSERT OR REPLACE INTO d1_meta (k, v) SELECT 'with_email', CAST(SUM(CASE WHEN email IS NOT NULL AND TRIM(email) != '' THEN 1 ELSE 0 END) AS TEXT) FROM businesses;"
+                  copiedId={copiedId}
+                  onCopy={handleCopyCommand}
+                />
               </div>
             )}
           </div>
@@ -737,127 +803,23 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
                 {stats?.error || 'Worker chưa được gắn D1 Database binding tên MST_D1.'}
               </div>
               <div className="text-[11px] text-amber-800">
-                App vẫn hoạt động bình thường với Firestore & API Thuế. Ngay khi bạn tạo D1 và gắn binding{' '}
-                <span className="font-mono font-semibold">MST_D1</span> theo 4 bước dưới đây, mọi lệnh tra cứu sẽ tự động ưu tiên đọc từ Kho D1 trong ~50ms.
+                Kiểm tra lại URL Cloudflare Worker trong mục <strong>Cài đặt Worker</strong> hoặc mở phần hướng dẫn cấu hình CLI bên dưới để gắn binding <span className="font-mono font-semibold">MST_D1</span>.
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* Ghi chú tối ưu Gói miễn phí 0 VNĐ */}
-        <div className="bg-blue-50/70 border border-blue-100 rounded-md p-3 text-[11px] text-slate-700 space-y-1">
-          <div className="font-semibold text-blue-900 flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-blue-700 shrink-0" />
-            Kiến trúc tối ưu để chạy bền vững ở gói Miễn phí Cloudflare D1 (0 VNĐ)
-          </div>
-          <ul className="list-disc list-inside space-y-0.5 text-slate-600">
-            <li>
-              <strong>Dung lượng gọn (~160–210 MB / 500 MB giới hạn):</strong> Bảng dùng <span className="font-mono">WITHOUT ROWID</span>, không tạo index phụ, ô trống lưu <span className="font-mono">NULL</span> (0 byte).
-            </li>
-            <li>
-              <strong>Tránh trùng lặp MST tuyệt đối:</strong> Khóa chính <span className="font-mono">mst PRIMARY KEY</span> tự chuẩn hóa 9→10 số và gộp trường còn thiếu (<span className="font-mono">ON CONFLICT DO UPDATE</span>) thay vì tạo dòng trùng.
-            </li>
-            <li>
-              <strong>Tiết kiệm quota đọc/ghi (5 triệu đọc/ngày · 100.000 ghi/ngày):</strong> Tra cứu 100% theo khóa chính (1 MST = 1 lượt đọc, không quét toàn bảng); dữ liệu 586.450 dòng được tách thành các gói 90.000 dòng/file để nạp an toàn mỗi ngày 1 gói mà không tốn phí.
-            </li>
-            <li>
-              <strong>Tự động cập nhật dữ liệu mới (Đang bật):</strong> Mọi MST mới tra cứu (GDT / VietQR / MaSoThue), doanh nghiệp mới từ Bố cáo ĐKKD 24/7, SĐT/Email trích từ PDF hoặc cập nhật tay đều tự động gộp vào D1 (bỏ qua nếu không thay đổi để không tốn quota ghi).
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      {/* PHẦN A: Hướng dẫn nạp siêu tốc 586.450 dòng bằng CLI (0 VNĐ) */}
-      <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
-        <button
-          type="button"
-          onClick={() => setShowCliGuide((v) => !v)}
-          className="w-full px-4 py-3 bg-slate-50 hover:bg-slate-100 text-left flex items-center justify-between gap-2 cursor-pointer"
-        >
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-            <Terminal className="w-4 h-4 text-blue-700 shrink-0" />
-            Phần 1 — Nạp toàn bộ 586.450 dòng từ DBeaver vào Cloudflare D1 (Khuyên dùng · 0 VNĐ)
-          </div>
-          {showCliGuide ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
-        </button>
-
-        {showCliGuide && (
-          <div className="p-4 space-y-3.5 text-xs text-slate-700 border-t border-slate-200">
-            <div className="space-y-1">
-              <div className="font-semibold text-slate-900">
-                Bước 1. Đặt file <span className="font-mono">BusinessInfo.sql</span> (hoặc <span className="font-mono">.csv</span>) đã xuất từ DBeaver vào thư mục dự án
-              </div>
-              <p className="text-[11px] text-slate-600 leading-relaxed">
-                Hệ thống hỗ trợ trực tiếp cả file <strong>.sql</strong> (SQL Server từ DBeaver), <strong>.csv</strong> và <strong>.json</strong>. Chép file đã xuất vào chung thư mục chứa dự án (nếu tên file khác, chỉ cần đổi tên trong lệnh Bước 2).
-              </p>
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-semibold text-slate-900">
-                Bước 2. Chạy lệnh tự lọc trùng MST &amp; chia gói 90.000 dòng chuẩn Cloudflare D1
-              </div>
-              <CommandRow
-                id="cmd-convert"
-                label="Tự đọc file .sql của DBeaver, khử trùng MST, bỏ [NULL] và sinh ra d1_batch_01.sql → d1_batch_07.sql:"
-                command="node scripts/convert-businessinfo-to-d1.mjs BusinessInfo.sql --out d1-export"
-                copiedId={copiedId}
-                onCopy={handleCopyCommand}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-semibold text-slate-900">
-                Bước 3. Tạo Cloudflare D1 &amp; gắn binding <span className="font-mono">MST_D1</span> (chỉ làm 1 lần)
-              </div>
-              <CommandRow
-                id="cmd-create"
-                label="3a. Tạo database D1 miễn phí (sau đó mở Cloudflare Dashboard → Workers → tracuumst → Settings → Bindings → Add → D1 Database, đặt Variable name là MST_D1 và chọn tracuumst-db):"
-                command="npx wrangler d1 create tracuumst-db"
-                copiedId={copiedId}
-                onCopy={handleCopyCommand}
-              />
-              <CommandRow
-                id="cmd-schema"
-                label="3b. Tạo bảng businesses (WITHOUT ROWID) và bảng thống kê d1_meta:"
-                command="npx wrangler d1 execute tracuumst-db --remote --file=cloudflare-worker/d1-schema.sql"
-                copiedId={copiedId}
-                onCopy={handleCopyCommand}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-semibold text-slate-900">
-                Bước 4. Nạp các gói dữ liệu (mỗi ngày 1 gói 90.000 dòng để luôn giữ gói 0 VNĐ)
-              </div>
-              <CommandRow
-                id="cmd-batch"
-                label="Ngày 1 chạy d1_batch_01.sql, Ngày 2 đổi thành d1_batch_02.sql... cho tới gói cuối cùng:"
-                command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_batch_01.sql"
-                copiedId={copiedId}
-                onCopy={handleCopyCommand}
-              />
-              <CommandRow
-                id="cmd-meta"
-                label="Sau khi nạp xong gói cuối cùng, chạy lệnh này để cập nhật tổng số DN hiển thị trên App:"
-                command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_update_meta.sql"
-                copiedId={copiedId}
-                onCopy={handleCopyCommand}
-              />
             </div>
           </div>
         )}
       </div>
 
-      {/* PHẦN B: Nạp bổ sung trực tiếp trên trình duyệt cho file nhỏ */}
+      {/* PHẦN 1: Nạp bổ sung trực tiếp trên trình duyệt */}
       <div className="border border-slate-200 rounded-lg p-4 bg-white space-y-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
               <Upload className="w-4 h-4 text-blue-700" />
-              Phần 2 — Nạp bổ sung nhanh trên trình duyệt (file cập nhật nhỏ ≤ 30.000 dòng)
+              Nạp dữ liệu doanh nghiệp &amp; Email/SĐT lên Kho D1
             </h4>
             <p className="text-[11px] text-slate-500 mt-0.5">
-              Phù hợp khi bạn cần nạp thêm danh sách doanh nghiệp mới phát sinh (SQL, CSV, JSON, Excel). Hệ thống tự khử trùng MST và chỉ ghi đè các trường có dữ liệu mới.
+              Hỗ trợ tệp SQL, CSV, JSON, Excel (khuyên dùng ≤ 30.000 dòng/lần trên trình duyệt). Hệ thống tự khử trùng MST và chỉ ghi đè các trường có dữ liệu mới.
             </p>
           </div>
           {parsedFile && !importing && (
@@ -933,7 +895,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
               <div className="p-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
                 <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <span>
-                  Tệp có <strong>{preparedData.uniqueRows.length.toLocaleString('vi-VN')} MST</strong> (vượt hạn mức 100.000 lượt ghi/ngày của gói D1 miễn phí). Bạn nên dùng <strong>Phần 1 (CLI chia gói 90.000 dòng)</strong> ở phía trên để nạp nhanh và miễn phí 100%.
+                  Tệp có <strong>{preparedData.uniqueRows.length.toLocaleString('vi-VN')} MST</strong> (vượt hạn mức 100.000 lượt ghi/ngày của gói D1 miễn phí). Bạn nên mở mục <strong>Hướng dẫn nạp tệp lớn qua Wrangler CLI</strong> ở phía dưới để chia gói 90.000 dòng.
                 </span>
               </div>
             )}
@@ -1081,7 +1043,7 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
 
               {!stats?.hasD1 && (
                 <span className="text-[11px] text-amber-700">
-                  Cần hoàn tất Bước 3 (gắn binding MST_D1) trước khi nạp.
+                  Cần gắn binding MST_D1 trên Cloudflare Worker trước khi nạp.
                 </span>
               )}
             </div>
@@ -1150,6 +1112,54 @@ export const D1DirectoryPanel: React.FC<D1DirectoryPanelProps> = ({ settings, on
           <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-800 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{parseError}</span>
+          </div>
+        )}
+      </div>
+
+      {/* PHẦN 2 (Thu gọn mặc định): Hướng dẫn nạp tệp lớn qua Wrangler CLI */}
+      <div className="border border-slate-200 rounded-lg overflow-hidden bg-white">
+        <button
+          type="button"
+          onClick={() => setShowCliGuide((v) => !v)}
+          className="w-full px-4 py-3 bg-slate-50 hover:bg-slate-100 text-left flex items-center justify-between gap-2 cursor-pointer"
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+            <Terminal className="w-4 h-4 text-slate-600 shrink-0" />
+            Hướng dẫn nạp tệp lớn qua dòng lệnh Wrangler CLI (tùy chọn)
+          </div>
+          {showCliGuide ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+        </button>
+
+        {showCliGuide && (
+          <div className="p-4 space-y-3 text-xs text-slate-700 border-t border-slate-200">
+            <CommandRow
+              id="cmd-convert"
+              label="1. Tách tệp SQL / CSV lớn thành các gói 90.000 dòng (tự khử trùng MST):"
+              command="node scripts/convert-businessinfo-to-d1.mjs BusinessInfo.sql --out d1-export"
+              copiedId={copiedId}
+              onCopy={handleCopyCommand}
+            />
+            <CommandRow
+              id="cmd-schema"
+              label="2. Khởi tạo bảng businesses & d1_meta (chỉ chạy 1 lần đầu):"
+              command="npx wrangler d1 execute tracuumst-db --remote --file=cloudflare-worker/d1-schema.sql"
+              copiedId={copiedId}
+              onCopy={handleCopyCommand}
+            />
+            <CommandRow
+              id="cmd-batch"
+              label="3. Nạp từng gói dữ liệu lên D1 (tối đa 1 gói/ngày cho gói miễn phí):"
+              command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_batch_01.sql"
+              copiedId={copiedId}
+              onCopy={handleCopyCommand}
+            />
+            <CommandRow
+              id="cmd-meta"
+              label="4. Đồng bộ tổng số liệu hiển thị (hoặc bấm nút Đếm lại thực tế phía trên):"
+              command="npx wrangler d1 execute tracuumst-db --remote --file=d1-export/d1_update_meta.sql"
+              copiedId={copiedId}
+              onCopy={handleCopyCommand}
+            />
           </div>
         )}
       </div>

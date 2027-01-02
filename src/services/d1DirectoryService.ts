@@ -326,6 +326,101 @@ export async function fetchD1Stats(
 }
 
 /**
+ * Yêu cầu Worker đếm lại chính xác tổng DN, SĐT, Email từ bảng businesses và cập nhật vào d1_meta (chỉ Admin chính).
+ */
+export async function recountD1Stats(
+  settings: AppSettings,
+): Promise<D1StatsResponse & { unsupportedByWorker?: boolean }> {
+  const { baseUrl } = resolveWorkerBaseUrl(settings);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      reachable: false,
+      hasD1: false,
+      totalBusinesses: 0,
+      withPhone: 0,
+      withEmail: 0,
+      lastImportedAt: null,
+      error: 'Chưa cấu hình URL Cloudflare Worker.',
+    };
+  }
+
+  const token = await getFirebaseIdTokenSafe();
+  if (!token) {
+    return {
+      ok: false,
+      reachable: true,
+      hasD1: true,
+      totalBusinesses: 0,
+      withPhone: 0,
+      withEmail: 0,
+      lastImportedAt: null,
+      error: 'Vui lòng đăng nhập tài khoản Quản trị chính để đồng bộ bộ đếm D1.',
+    };
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/api/d1-import`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ action: 'recount_meta' }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Partial<D1StatsResponse>;
+    if (res.status === 400 && (data.error || '').includes('rows')) {
+      return {
+        ok: false,
+        reachable: true,
+        hasD1: true,
+        totalBusinesses: 0,
+        withPhone: 0,
+        withEmail: 0,
+        lastImportedAt: null,
+        unsupportedByWorker: true,
+        error: 'Cloudflare Worker đang chạy bản cũ chưa hỗ trợ tự đếm lại (recount_meta).',
+      };
+    }
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        reachable: true,
+        hasD1: Boolean(data.hasD1),
+        totalBusinesses: 0,
+        withPhone: 0,
+        withEmail: 0,
+        lastImportedAt: null,
+        error: data.error || `Worker phản hồi lỗi HTTP ${res.status}.`,
+      };
+    }
+    resetD1AvailabilityCache();
+    return {
+      ok: true,
+      reachable: true,
+      hasD1: Boolean(data.hasD1),
+      totalBusinesses: Number(data.totalBusinesses || 0) || 0,
+      withPhone: Number(data.withPhone || 0) || 0,
+      withEmail: Number(data.withEmail || 0) || 0,
+      lastImportedAt: data.lastImportedAt || null,
+      schemaMissing: Boolean(data.schemaMissing),
+    };
+  } catch {
+    return {
+      ok: false,
+      reachable: false,
+      hasD1: false,
+      totalBusinesses: 0,
+      withPhone: 0,
+      withEmail: 0,
+      lastImportedAt: null,
+      error: 'Không kết nối được tới Worker /api/d1-import.',
+    };
+  }
+}
+
+/**
  * Tra cứu 1 MST siêu tốc từ Kho Cloudflare D1 (1 row read theo PRIMARY KEY ~20–50ms).
  * Tự gửi Firebase ID Token (nếu đã đăng nhập) để Worker kiểm tra phân quyền SĐT/Email phía máy chủ.
  */

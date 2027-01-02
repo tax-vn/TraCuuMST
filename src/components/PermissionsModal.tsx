@@ -32,7 +32,6 @@ import {
   upsertMemberPermission,
 } from '../services/permissionsService';
 import { AccessRequestsPanel } from './AccessRequestsPanel';
-import { BulkContactImportPanel } from './BulkContactImportPanel';
 import { D1DirectoryPanel } from './D1DirectoryPanel';
 import {
   isValidEmailKey,
@@ -55,7 +54,7 @@ interface PermissionsModalProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'paused';
-type AdminModalTab = 'requests' | 'permissions' | 'd1' | 'import';
+type AdminModalTab = 'requests' | 'permissions' | 'd1';
 
 interface ToggleSwitchProps {
   checked: boolean;
@@ -99,7 +98,6 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
   pendingRequestCount,
   onClose,
   onNotify,
-  onContactsImported,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminModalTab>('permissions');
   const [members, setMembers] = useState<MemberPermissionRecord[]>([]);
@@ -264,10 +262,10 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-semibold text-slate-900">
-                Quản trị phân quyền & Kho danh bạ bảo mật
+                Quản trị phân quyền &amp; Kho dữ liệu D1
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Phân quyền tài khoản con hoặc nạp danh bạ Email/SĐT từ DBeaver.
+                Duyệt yêu cầu mở quyền, phân quyền tài khoản con và theo dõi kho dữ liệu Cloudflare D1.
               </p>
             </div>
           </div>
@@ -322,19 +320,7 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
             }`}
           >
             <Database className="w-3.5 h-3.5" />
-            Kho D1 (586K+ DN · 0 VNĐ)
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('import')}
-            className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-              activeTab === 'import'
-                ? 'border-blue-700 text-blue-700 bg-white rounded-t-md'
-                : 'border-transparent text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Mail className="w-3.5 h-3.5" />
-            Nạp danh bạ Email/SĐT (Firestore)
+            Kho dữ liệu D1
           </button>
         </div>
 
@@ -348,12 +334,6 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
             />
           ) : activeTab === 'd1' ? (
             <D1DirectoryPanel settings={settings} onNotify={onNotify} />
-          ) : activeTab === 'import' ? (
-            <BulkContactImportPanel
-              adminEmail={adminEmail}
-              onNotify={onNotify}
-              onContactsImported={(emails, phones) => onContactsImported?.(emails, phones)}
-            />
           ) : (
             <>
           {/* Form thêm tài khoản con */}

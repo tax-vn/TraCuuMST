@@ -6781,6 +6781,40 @@ async function handleD1Import(request, env, corsHeaders) {
 
   await ensureD1Schema(env);
 
+  // Tùy chọn đếm lại số liệu thực tế từ bảng businesses vào d1_meta (khi Admin chủ động bấm sau khi nạp CLI)
+  if (body?.action === 'recount_meta') {
+    const countsRow = await env.MST_D1.prepare(
+      `SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN phone IS NOT NULL AND TRIM(phone) != '' THEN 1 ELSE 0 END) AS with_phone,
+        SUM(CASE WHEN email IS NOT NULL AND TRIM(email) != '' THEN 1 ELSE 0 END) AS with_email
+       FROM businesses`,
+    ).first();
+
+    const total = Number(countsRow?.total || 0) || 0;
+    const withPhone = Number(countsRow?.with_phone || 0) || 0;
+    const withEmail = Number(countsRow?.with_email || 0) || 0;
+    const nowIso = new Date().toISOString();
+
+    await env.MST_D1.batch([
+      env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('total_businesses', ?)`).bind(
+        String(Math.floor(total)),
+      ),
+      env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('with_phone', ?)`).bind(
+        String(Math.floor(withPhone)),
+      ),
+      env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('with_email', ?)`).bind(
+        String(Math.floor(withEmail)),
+      ),
+      env.MST_D1.prepare(`INSERT OR REPLACE INTO d1_meta (k, v) VALUES ('last_imported_at', ?)`).bind(
+        nowIso,
+      ),
+    ]);
+
+    const stats = await readD1MetaStats(env);
+    return jsonResponse({ ok: true, ...stats }, 200, corsHeaders);
+  }
+
   // Tùy chọn đồng bộ lại bộ đếm (chỉ chạy khi Admin chủ động bấm cuối đợt nạp)
   if (body?.action === 'update_meta') {
     const total = Number(body.totalBusinesses);

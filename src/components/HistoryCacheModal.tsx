@@ -9,10 +9,6 @@ import {
   FolderOpen,
   CheckCircle2,
   AlertCircle,
-  Cloud,
-  CloudDownload,
-  Loader2,
-  LogIn,
 } from 'lucide-react';
 import {
   clearMstCache,
@@ -21,17 +17,9 @@ import {
   getAllSessions,
   getCacheStats,
   importCacheFromJsonString,
-  saveCachedResult,
   type LookupSessionRecord,
 } from '../services/db';
 import { useFirebaseAuth } from '../contexts/FirebaseAuthContext';
-import {
-  deleteCloudSession,
-  listCloudSessions,
-  loadCloudSessionRows,
-  pullRecentCloudCache,
-  type CloudSessionSummary,
-} from '../services/cloudSyncService';
 
 interface HistoryCacheModalProps {
   isOpen: boolean;
@@ -44,13 +32,9 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
   onClose,
   onRestoreSession,
 }) => {
-  const { user, signingIn, signInWithGoogle, permissions } = useFirebaseAuth();
+  const { permissions } = useFirebaseAuth();
   const [activeTab, setActiveTab] = useState<'sessions' | 'cache'>('sessions');
   const [sessions, setSessions] = useState<LookupSessionRecord[]>([]);
-  const [cloudSessions, setCloudSessions] = useState<CloudSessionSummary[]>([]);
-  const [cloudLoading, setCloudLoading] = useState(false);
-  const [restoringCloudId, setRestoringCloudId] = useState<string | null>(null);
-  const [pullingCloudCache, setPullingCloudCache] = useState(false);
   const [cacheStats, setCacheStats] = useState({
     total: 0,
     gdtOrHybrid: 0,
@@ -65,27 +49,13 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
 
   const isAdmin = permissions.isPrimaryAdmin;
 
-  const loadData = async (uid?: string | null, allowCloud?: boolean) => {
+  const loadData = async () => {
     try {
       const [sessList, stats] = await Promise.all([getAllSessions(), getCacheStats()]);
       setSessions(sessList);
       setCacheStats(stats);
     } catch {
       setFeedback({ type: 'err', text: 'Không thể đọc dữ liệu từ trình duyệt.' });
-    }
-
-    if (uid && allowCloud) {
-      setCloudLoading(true);
-      try {
-        const cloudList = await listCloudSessions(uid, 25);
-        setCloudSessions(cloudList);
-      } catch {
-        setCloudSessions([]);
-      } finally {
-        setCloudLoading(false);
-      }
-    } else {
-      setCloudSessions([]);
     }
   };
 
@@ -96,86 +66,16 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
       if (!isAdmin) {
         setActiveTab('sessions');
       }
-      void loadData(user?.uid, isAdmin);
+      void loadData();
     }
-  }, [isOpen, user?.uid, isAdmin]);
+  }, [isOpen, isAdmin]);
 
   if (!isOpen) return null;
 
   const handleDeleteSession = async (id?: number) => {
     if (typeof id !== 'number') return;
     await deleteSession(id);
-    await loadData(user?.uid, isAdmin);
-  };
-
-  const handleRestoreCloudSession = async (cs: CloudSessionSummary) => {
-    if (!user) return;
-    setRestoringCloudId(cs.id);
-    setFeedback(null);
-    try {
-      const rows = await loadCloudSessionRows(user.uid, cs.id);
-      const uniqueSet = new Set(rows.filter((r) => r.lookupKey).map((r) => r.lookupKey));
-      const mismatchCount = rows.filter((r) => r.isNameMismatch).length;
-      onRestoreSession({
-        createdAt: new Date(cs.createdAtMs).toISOString(),
-        title: cs.title,
-        sourceName: cs.fileName || 'Firebase',
-        provider: cs.provider,
-        totalRows: rows.length || cs.totalRows,
-        uniqueMsts: uniqueSet.size,
-        activeCount: cs.activeCount,
-        highRiskCount: cs.highRiskCount,
-        suspendedCount: cs.suspendedCount,
-        mismatchCount,
-        rows,
-      });
-      onClose();
-    } catch {
-      setFeedback({
-        type: 'err',
-        text: 'Không thể tải chi tiết phiên từ Firebase. Vui lòng thử lại.',
-      });
-    } finally {
-      setRestoringCloudId(null);
-    }
-  };
-
-  const handleDeleteCloudSession = async (sessionId: string) => {
-    if (!user) return;
-    try {
-      await deleteCloudSession(user.uid, sessionId);
-      setCloudSessions((prev) => prev.filter((item) => item.id !== sessionId));
-      setFeedback({ type: 'ok', text: 'Đã xóa phiên lưu trên đám mây Firebase.' });
-    } catch {
-      setFeedback({ type: 'err', text: 'Không thể xóa phiên trên Firebase.' });
-    }
-  };
-
-  const handlePullCloudCache = async () => {
-    if (!user) return;
-    setPullingCloudCache(true);
-    setFeedback(null);
-    try {
-      const cloudEntries = await pullRecentCloudCache(user.uid, 100);
-      for (const entry of cloudEntries) {
-        await saveCachedResult(entry.mst, entry.result);
-      }
-      await loadData(user.uid, isAdmin);
-      setFeedback({
-        type: 'ok',
-        text:
-          cloudEntries.length > 0
-            ? `Đã tải và hợp nhất ${cloudEntries.length} bản ghi MST từ Firebase vào kho Cache cục bộ.`
-            : 'Chưa có bản ghi MST nào trên đám mây Firebase của bạn.',
-      });
-    } catch {
-      setFeedback({
-        type: 'err',
-        text: 'Không thể tải kho Cache MST từ Firebase. Vui lòng kiểm tra kết nối mạng.',
-      });
-    } finally {
-      setPullingCloudCache(false);
-    }
+    await loadData();
   };
 
   const handleExportJson = async () => {
@@ -206,7 +106,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
     try {
       const text = await file.text();
       const imported = await importCacheFromJsonString(text);
-      await loadData(user?.uid, isAdmin);
+      await loadData();
       const extras: string[] = [];
       if (imported.dkkdAnnouncementsCount > 0) {
         extras.push(`${imported.dkkdAnnouncementsCount} bố cáo ĐKKD`);
@@ -229,7 +129,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
   const handleClearCache = async () => {
     await clearMstCache();
     setConfirmClearCache(false);
-    await loadData(user?.uid, isAdmin);
+    await loadData();
     setFeedback({ type: 'ok', text: 'Đã xóa toàn bộ bộ nhớ đệm MST cục bộ.' });
   };
 
@@ -238,7 +138,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
       className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3.5 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={isAdmin ? 'Lịch sử phiên tra cứu và Kho bộ nhớ đệm MST' : 'Lịch sử tra cứu trên thiết bị'}
+      aria-label={isAdmin ? 'Lịch sử phiên tra cứu và Kho bộ nhớ đệm cục bộ' : 'Lịch sử tra cứu trên thiết bị'}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -259,7 +159,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   }`}
                 >
                   <History className="w-3.5 h-3.5" />
-                  Lịch sử phiên ({sessions.length + cloudSessions.length})
+                  Lịch sử phiên ({sessions.length})
                 </button>
                 <button
                   type="button"
@@ -271,7 +171,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   }`}
                 >
                   <Database className="w-3.5 h-3.5" />
-                  Kho Cache MST ({cacheStats.total})
+                  Cache trình duyệt ({cacheStats.total})
                 </button>
               </div>
             </div>
@@ -316,213 +216,91 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
             </div>
           )}
 
-          {/* Thanh trạng thái đồng bộ đám mây Firebase — chỉ hiển thị cho quản trị chính */}
-          {isAdmin && (
-            <div className="p-3 rounded-lg border border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-center gap-2 text-slate-700 min-w-0">
-                <Cloud className="w-4 h-4 text-blue-700 shrink-0" />
-                {user ? (
-                  <span className="truncate">
-                    Đang đồng bộ đám mây Firebase với{' '}
-                    <strong className="text-slate-900">{user.email || user.displayName}</strong>
-                  </span>
-                ) : (
-                  <span>
-                    Đăng nhập Google để tự động lưu lịch sử phiên, kho Cache MST và cài đặt lên đám mây Firebase.
-                  </span>
-                )}
-              </div>
-              {!user && (
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => void signInWithGoogle()}
-                  className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-center cursor-pointer"
-                >
-                  {signingIn ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <LogIn className="w-3.5 h-3.5" />
-                  )}
-                  Đăng nhập Google
-                </button>
-              )}
-            </div>
-          )}
-
           {!isAdmin || activeTab === 'sessions' ? (
-            <div className="space-y-4">
-              {/* Danh sách phiên lưu trên đám mây Firebase — chỉ hiển thị cho quản trị chính */}
-              {isAdmin && user && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
-                      <Cloud className="w-3.5 h-3.5 text-blue-700" />
-                      Phiên trên đám mây Firebase ({cloudSessions.length})
-                    </h4>
-                    {cloudLoading && (
-                      <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        Đang tải...
-                      </span>
-                    )}
-                  </div>
-
-                  {!cloudLoading && cloudSessions.length === 0 ? (
-                    <div className="p-3.5 border border-dashed border-slate-200 rounded-lg text-xs text-slate-500">
-                      Chưa có phiên nào trên đám mây. Khi bạn hoàn tất tra cứu hàng loạt, phiên sẽ tự động được lưu tại đây.
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-200 border border-blue-200/80 rounded-lg overflow-hidden">
-                      {cloudSessions.map((cs) => (
-                        <div
-                          key={cs.id}
-                          className="p-3.5 bg-white hover:bg-blue-50/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                        >
-                          <div className="space-y-1 min-w-0">
-                            <div className="text-sm font-semibold text-slate-900 whitespace-normal break-words">
-                              {cs.title}
-                            </div>
-                            <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
-                              <span>
-                                {new Date(cs.createdAtMs).toLocaleString('vi-VN', {
-                                  day: '2-digit',
-                                  month: '2-digit',
-                                  year: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
-                              <span>·</span>
-                              <span>{cs.totalRows} dòng</span>
-                              <span>·</span>
-                              <span className="text-emerald-700">HĐ: {cs.activeCount}</span>
-                              <span>·</span>
-                              <span className="text-red-700">Rủi ro: {cs.highRiskCount}</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={restoringCloudId === cs.id}
-                              onClick={() => void handleRestoreCloudSession(cs)}
-                              className="min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 disabled:opacity-60 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
-                            >
-                              {restoringCloudId === cs.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <FolderOpen className="w-3.5 h-3.5" />
-                              )}
-                              Mở lại
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteCloudSession(cs.id)}
-                              aria-label="Xóa phiên trên Firebase"
-                              className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+            <div className="space-y-3">
+              {sessions.length === 0 ? (
+                <div className="py-10 px-4 text-center text-xs text-slate-500 space-y-1 border border-slate-200 rounded-lg">
+                  <p className="text-sm font-medium text-slate-700">
+                    Chưa có lịch sử tra cứu nào trên thiết bị này
+                  </p>
+                  <p>
+                    Mỗi khi hoàn tất tra cứu danh sách MST, hệ thống sẽ tự động lưu tại đây để bạn mở lại bất cứ lúc nào.
+                  </p>
                 </div>
-              )}
-
-              {/* Danh sách phiên lưu cục bộ trên trình duyệt */}
-              <div className="space-y-2">
-                {isAdmin && user && (
-                  <h4 className="text-xs font-semibold text-slate-700">
-                    Phiên lưu trên trình duyệt này ({sessions.length})
-                  </h4>
-                )}
-                {sessions.length === 0 ? (
-                  <div className="py-10 px-4 text-center text-xs text-slate-500 space-y-1 border border-slate-200 rounded-lg">
-                    <p className="text-sm font-medium text-slate-700">
-                      Chưa có lịch sử tra cứu nào trên thiết bị này
-                    </p>
-                    <p>
-                      Mỗi khi hoàn tất tra cứu danh sách MST, hệ thống sẽ tự động lưu tại đây để bạn mở lại bất cứ lúc nào.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
-                    {sessions.map((s) => (
-                      <div
-                        key={s.id}
-                        className="p-3.5 bg-white hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 whitespace-normal break-words">
-                            {s.title}
-                          </div>
-                          <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
-                            <span>
-                              {new Date(s.createdAt).toLocaleString('vi-VN', {
-                                day: '2-digit',
-                                month: '2-digit',
-                                year: 'numeric',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </span>
-                            <span>·</span>
-                            <span>{s.totalRows} dòng ({s.uniqueMsts} MST)</span>
-                            <span>·</span>
-                            <span className="text-emerald-700">HĐ: {s.activeCount}</span>
-                            <span>·</span>
-                            <span className="text-red-700">Rủi ro: {s.highRiskCount}</span>
-                            {s.mismatchCount > 0 && (
-                              <>
-                                <span>·</span>
-                                <span className="text-orange-700">Lệch tên: {s.mismatchCount}</span>
-                              </>
-                            )}
-                          </div>
+              ) : (
+                <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+                  {sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className="p-3.5 bg-white hover:bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 whitespace-normal break-words">
+                          {s.title}
                         </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onRestoreSession(s);
-                              onClose();
-                            }}
-                            className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <FolderOpen className="w-3.5 h-3.5" />
-                            Mở lại
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSession(s.id)}
-                            aria-label="Xóa phiên"
-                            className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                        <div className="text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
+                          <span>
+                            {new Date(s.createdAt).toLocaleString('vi-VN', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              year: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          <span>·</span>
+                          <span>{s.totalRows} dòng ({s.uniqueMsts} MST)</span>
+                          <span>·</span>
+                          <span className="text-emerald-700">HĐ: {s.activeCount}</span>
+                          <span>·</span>
+                          <span className="text-red-700">Rủi ro: {s.highRiskCount}</span>
+                          {s.mismatchCount > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-orange-700">Lệch tên: {s.mismatchCount}</span>
+                            </>
+                          )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRestoreSession(s);
+                            onClose();
+                          }}
+                          className="flex-1 sm:flex-none min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          Mở lại
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSession(s.id)}
+                          aria-label="Xóa phiên"
+                          className="min-w-[40px] min-h-[40px] sm:min-w-0 sm:min-h-0 p-1.5 inline-flex items-center justify-center text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Thống kê kho cache */}
+              {/* Thống kê kho cache cục bộ trên trình duyệt */}
               <div className="grid grid-cols-2 sm:grid-cols-3 border border-slate-200 rounded-lg divide-x divide-y divide-slate-200 overflow-hidden">
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Tổng MST trong DB</div>
+                  <div className="text-[11px] text-slate-500">MST đệm trên máy</div>
                   <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-900">
                     {cacheStats.total}
                   </div>
                 </div>
                 <div className="p-3.5 bg-white">
-                  <div className="text-[11px] text-slate-500">Chuẩn GDT / HYBRID</div>
+                  <div className="text-[11px] text-slate-500">Chuẩn GDT / D1</div>
                   <div className="mt-1 text-xl font-bold font-mono tabular-nums text-emerald-700">
                     {cacheStats.gdtOrHybrid}
                   </div>
@@ -533,36 +311,32 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                     {cacheStats.vietqrOnly}
                   </div>
                 </div>
-                {permissions.isPrimaryAdmin && (
-                  <>
-                    <div className="p-3.5 bg-white">
-                      <div className="text-[11px] text-slate-500">Bố cáo ĐKKD đã quét</div>
-                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
-                        {cacheStats.dkkdAnnouncementsCount}
-                      </div>
-                    </div>
-                    <div className="p-3.5 bg-white">
-                      <div className="text-[11px] text-slate-500">Cảnh báo Vi phạm / Giải thể</div>
-                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
-                        {cacheStats.dkkdRiskFlagCount}
-                      </div>
-                    </div>
-                    <div className="p-3.5 bg-white">
-                      <div className="text-[11px] text-slate-500">Nhật ký đợt quét ĐKKD</div>
-                      <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-700">
-                        {cacheStats.dkkdScanLogsCount}
-                      </div>
-                    </div>
-                  </>
-                )}
+                <div className="p-3.5 bg-white">
+                  <div className="text-[11px] text-slate-500">Bố cáo ĐKKD đã quét</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-blue-700">
+                    {cacheStats.dkkdAnnouncementsCount}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-white">
+                  <div className="text-[11px] text-slate-500">Cảnh báo Vi phạm / Giải thể</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-red-700">
+                    {cacheStats.dkkdRiskFlagCount}
+                  </div>
+                </div>
+                <div className="p-3.5 bg-white">
+                  <div className="text-[11px] text-slate-500">Nhật ký đợt quét ĐKKD</div>
+                  <div className="mt-1 text-xl font-bold font-mono tabular-nums text-slate-700">
+                    {cacheStats.dkkdScanLogsCount}
+                  </div>
+                </div>
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                Kho dữ liệu lưu trực tiếp trong trình duyệt (IndexedDB) giúp tra cứu lại tức thì ngay cả khi ngoại tuyến. Bạn có thể xuất/nhập file sao lưu <span className="font-mono">.json</span> để chuyển dữ liệu sang máy tính khác an toàn.
+                Dữ liệu MST dùng chung được lưu tập trung tại <strong>Kho Cloudflare D1</strong>. Bộ nhớ đệm trên trình duyệt (IndexedDB) chỉ phục vụ tăng tốc mở lại trên máy hiện tại và sao lưu ngoại tuyến dạng <span className="font-mono">.json</span>.
               </p>
 
               {/* Thao tác Sao lưu / Phục hồi / Xóa */}
-              <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <input
                   ref={importInputRef}
                   type="file"
@@ -588,22 +362,6 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                   Nhập từ file (.json)
                 </button>
 
-                {user && (
-                  <button
-                    type="button"
-                    disabled={pullingCloudCache}
-                    onClick={() => void handlePullCloudCache()}
-                    className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 disabled:opacity-60 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    {pullingCloudCache ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CloudDownload className="w-3.5 h-3.5" />
-                    )}
-                    Tải Cache từ Firebase
-                  </button>
-                )}
-
                 {cacheStats.total > 0 && (
                   <div className="ml-auto">
                     {!confirmClearCache ? (
@@ -613,7 +371,7 @@ export const HistoryCacheModal: React.FC<HistoryCacheModalProps> = ({
                         className="px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        Xóa toàn bộ Cache
+                        Xóa Cache trình duyệt
                       </button>
                     ) : (
                       <div className="inline-flex items-center gap-2">

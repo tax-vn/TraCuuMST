@@ -676,12 +676,7 @@ export default function App() {
       if (user) {
         void saveCloudSettings(user.uid, next).catch(() => {});
       }
-      showToast(
-        'ok',
-        user
-          ? 'Đã lưu cấu hình Worker và đồng bộ lên Firebase.'
-          : 'Đã lưu cấu hình Cloudflare Worker.',
-      );
+      showToast('ok', 'Đã lưu cấu hình Cloudflare Worker.');
     },
     [showToast, user],
   );
@@ -1213,7 +1208,7 @@ export default function App() {
                 className="text-blue-700 hover:text-blue-900 font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>Phân quyền &amp; Danh bạ</span>
+                <span>Quản trị &amp; Kho D1</span>
                 {pendingRequestCount > 0 && (
                   <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
                     ({pendingRequestCount})
@@ -1347,7 +1342,7 @@ export default function App() {
               className="min-h-[40px] px-2 text-blue-700 font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Phân quyền &amp; Danh bạ</span>
+              <span>Quản trị &amp; Kho D1</span>
               {pendingRequestCount > 0 && (
                 <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
                   ({pendingRequestCount})
