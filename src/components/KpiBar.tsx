@@ -5,6 +5,7 @@ interface KpiBarProps {
   rows: BatchRow[];
   activeFilter: KpiFilterKey;
   onSelectFilter: (filter: KpiFilterKey) => void;
+  embedded?: boolean;
 }
 
 export interface KpiSummary {
@@ -68,132 +69,137 @@ export const KpiBar: React.FC<KpiBarProps> = ({
   rows,
   activeFilter,
   onSelectFilter,
+  embedded = false,
 }) => {
   const stats = computeKpiSummary(rows);
 
   const metrics: Array<{
-    key: KpiFilterKey | 'UNIQUE_INFO';
+    key: KpiFilterKey;
     label: string;
     value: number;
     valueColor: string;
-    clickable: boolean;
+    activeAccent: string;
   }> = [
     {
       key: 'ALL',
-      label: 'Tổng dòng',
+      label: 'Tất cả',
       value: stats.totalRows,
       valueColor: 'text-slate-900',
-      clickable: true,
-    },
-    {
-      key: 'UNIQUE_INFO',
-      label: 'MST duy nhất',
-      value: stats.uniqueMsts,
-      valueColor: 'text-slate-800',
-      clickable: false,
+      activeAccent: 'border-b-slate-900 bg-slate-50',
     },
     {
       key: 'HOAT_DONG',
       label: 'Đang hoạt động',
       value: stats.activeCount,
       valueColor: 'text-emerald-700',
-      clickable: true,
+      activeAccent: 'border-b-emerald-600 bg-emerald-50/50',
     },
     {
       key: 'RUI_RO_CAO',
       label: 'Rủi ro cao',
       value: stats.highRiskCount,
       valueColor: 'text-red-700',
-      clickable: true,
+      activeAccent: 'border-b-red-600 bg-red-50/55',
     },
     {
       key: 'TAM_NGUNG',
       label: 'Tạm ngừng',
       value: stats.suspendedCount,
       valueColor: 'text-amber-700',
-      clickable: true,
+      activeAccent: 'border-b-amber-600 bg-amber-50/55',
     },
     {
       key: 'CHUA_XAC_THUC',
       label: 'Chưa xác thực',
       value: stats.unverifiedCount,
       valueColor: 'text-sky-700',
-      clickable: true,
+      activeAccent: 'border-b-sky-600 bg-sky-50/55',
     },
     {
       key: 'LECH_TEN',
       label: 'Lệch tên',
       value: stats.mismatchCount,
       valueColor: 'text-orange-700',
-      clickable: true,
+      activeAccent: 'border-b-orange-600 bg-orange-50/55',
     },
     {
       key: 'SAI_HOAC_KHONG_THAY',
       label: 'Sai CT / K.thấy',
       value: stats.invalidOrNotFoundCount,
       valueColor: 'text-slate-700',
-      clickable: true,
+      activeAccent: 'border-b-slate-700 bg-slate-100/70',
     },
     {
       key: 'FROM_CACHE',
       label: 'Từ Cache',
       value: stats.cacheCount,
       valueColor: 'text-blue-700',
-      clickable: true,
+      activeAccent: 'border-b-blue-600 bg-blue-50/55',
     },
   ];
 
-  return (
-    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 divide-x divide-y lg:divide-y-0 divide-slate-200">
-        {metrics.map((m) => {
-          const isActive = m.clickable && activeFilter === m.key;
-          if (!m.clickable) {
-            return (
-              <div key={m.key} className="px-3 py-2.5 sm:px-3.5 sm:py-3 bg-slate-50/40 min-w-0">
-                <div className="text-[11px] font-medium text-slate-500 truncate">
-                  {m.label}
-                </div>
-                <div
-                  className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
-                >
-                  {m.value}
-                </div>
-              </div>
-            );
-          }
+  if (stats.networkErrorCount > 0 || activeFilter === 'LOI_MANG') {
+    metrics.push({
+      key: 'LOI_MANG',
+      label: 'Lỗi mạng',
+      value: stats.networkErrorCount,
+      valueColor: 'text-rose-700',
+      activeAccent: 'border-b-rose-600 bg-rose-50/55',
+    });
+  }
 
-          return (
-            <button
-              key={m.key}
-              type="button"
-              onClick={() =>
-                onSelectFilter(
-                  isActive && m.key !== 'ALL' ? 'ALL' : (m.key as KpiFilterKey),
-                )
-              }
-              className={`min-h-[60px] px-3 py-2.5 sm:px-3.5 sm:py-3 text-left transition-colors min-w-0 cursor-pointer ${
-                isActive
-                  ? 'bg-blue-50/80 ring-1 ring-inset ring-blue-600'
-                  : 'bg-white hover:bg-slate-50'
+  const gridColsClass =
+    metrics.length >= 9
+      ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9'
+      : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-8';
+
+  const content = (
+    <div className={`grid ${gridColsClass} divide-x divide-y lg:divide-y-0 divide-slate-200`}>
+      {metrics.map((m) => {
+        const isActive = activeFilter === m.key;
+        const isZero = m.value === 0 && m.key !== 'ALL';
+
+        return (
+          <button
+            key={m.key}
+            type="button"
+            aria-pressed={isActive}
+            onClick={() =>
+              onSelectFilter(isActive && m.key !== 'ALL' ? 'ALL' : m.key)
+            }
+            className={`px-3 py-2.5 sm:px-3.5 text-left transition-colors min-w-0 border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${
+              isActive
+                ? m.activeAccent
+                : 'border-b-transparent bg-white hover:bg-slate-50'
+            }`}
+          >
+            <div
+              className={`text-[11px] font-medium truncate ${
+                isActive ? 'text-slate-900 font-semibold' : 'text-slate-500'
               }`}
             >
-              <div
-                className={`text-[11px] font-medium truncate ${
-                  isActive ? 'text-blue-800' : 'text-slate-500'
-                }`}
-              >
-                {m.label}
-              </div>
-              <div
-                className={`mt-1 text-lg sm:text-xl font-bold font-mono tabular-nums ${m.valueColor}`}
-              >
-                {m.value}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+              {m.label}
+            </div>
+            <div
+              className={`mt-0.5 text-base sm:text-lg font-bold font-mono tabular-nums ${
+                isZero ? 'text-slate-300' : m.valueColor
+              }`}
+            >
+              {m.value}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (embedded) {
+    return <div className="border-b border-slate-200">{content}</div>;
+  }
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+      {content}
     </div>
   );
 };

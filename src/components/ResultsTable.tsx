@@ -16,6 +16,9 @@ import {
   X,
   Lock,
   Plus,
+  FileSpreadsheet,
+  History,
+  ArrowUp,
 } from 'lucide-react';
 import type {
   BatchRow,
@@ -32,6 +35,7 @@ import {
   getMaskedEmailPlaceholder,
   getMaskedPhonePlaceholder,
 } from '../utils/contactMasker';
+import { KpiBar, computeKpiSummary } from './KpiBar';
 
 interface ResultsTableProps {
   rows: BatchRow[];
@@ -39,6 +43,7 @@ interface ResultsTableProps {
   onChangeFilter: (filter: KpiFilterKey) => void;
   onViewDetail: (row: BatchRow) => void;
   onRetrySingleRow: (row: BatchRow) => void;
+  onOpenHistory?: () => void;
   queueRunning: boolean;
   permissions: EffectivePermissions;
   internalEmails: Record<string, CompanyEmailRecord>;
@@ -47,16 +52,17 @@ interface ResultsTableProps {
   onLockedContactClick: (fieldLabel: 'Email' | 'Số điện thoại') => void;
 }
 
-const FILTER_TABS: Array<{ key: KpiFilterKey; label: string }> = [
-  { key: 'ALL', label: 'Tất cả' },
-  { key: 'RUI_RO_CAO', label: 'Rủi ro cao' },
-  { key: 'TAM_NGUNG', label: 'Tạm ngừng' },
-  { key: 'HOAT_DONG', label: 'Đang hoạt động' },
-  { key: 'CHUA_XAC_THUC', label: 'Chưa xác thực' },
-  { key: 'LECH_TEN', label: 'Lệch tên' },
-  { key: 'SAI_HOAC_KHONG_THAY', label: 'Sai CT / K.thấy' },
-  { key: 'LOI_MANG', label: 'Lỗi mạng' },
-];
+const FILTER_LABELS: Record<KpiFilterKey, string> = {
+  ALL: 'Tất cả',
+  RUI_RO_CAO: 'Rủi ro cao',
+  TAM_NGUNG: 'Tạm ngừng',
+  HOAT_DONG: 'Đang hoạt động',
+  CHUA_XAC_THUC: 'Chưa xác thực',
+  LECH_TEN: 'Lệch tên',
+  SAI_HOAC_KHONG_THAY: 'Sai CT / K.thấy',
+  FROM_CACHE: 'Từ Cache',
+  LOI_MANG: 'Lỗi mạng',
+};
 
 function matchesFilter(row: BatchRow, filter: KpiFilterKey): boolean {
   switch (filter) {
@@ -148,6 +154,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   onChangeFilter,
   onViewDetail,
   onRetrySingleRow,
+  onOpenHistory,
   queueRunning,
   permissions,
   internalEmails,
@@ -159,6 +166,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const [pageSize, setPageSize] = useState<50 | 100 | 200>(50);
   const [currentPage, setCurrentPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const summaryStats = useMemo(() => computeKpiSummary(rows), [rows]);
 
   const canEditEmail =
     permissions.isPrimaryAdmin || (permissions.canEditContact && permissions.canViewEmail);
@@ -285,28 +293,97 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     }
   };
 
+  if (rows.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-lg px-5 py-8 sm:px-8 sm:py-10">
+        <div className="max-w-xl mx-auto text-center space-y-3.5">
+          <div className="w-10 h-10 mx-auto rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-500">
+            <FileSpreadsheet className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-slate-900">
+              Bảng kết quả đối chiếu &amp; cảnh báo rủi ro hóa đơn
+            </h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Tải lên bảng kê Excel/CSV hoặc dán danh sách MST ở khung phía trên để tra cứu hàng loạt, đối chiếu lệch tên và xuất báo cáo chuẩn kế toán.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
+            <span className="font-medium text-emerald-700">Đang hoạt động</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span className="font-medium text-amber-700">Tạm ngừng</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span className="font-medium text-red-700">Rủi ro cao / Bỏ địa chỉ</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span className="font-medium text-orange-700">Lệch tên công ty</span>
+          </div>
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+              Nạp file hoặc dán danh sách
+            </button>
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5" />
+                Mở phiên đã lưu
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isFiltered = activeFilter !== 'ALL' || Boolean(searchQuery.trim());
+
   return (
     <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-      {/* Thanh Lọc nhanh & Tìm kiếm tức thì */}
-      <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 sm:gap-3">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5 sm:pb-0 sm:flex-wrap">
-          {FILTER_TABS.map((tab) => {
-            const isActive = activeFilter === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => onChangeFilter(tab.key)}
-                className={`min-h-[36px] sm:min-h-0 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+      {/* Thanh Tổng hợp KPI tích hợp Lọc trạng thái (1 tầng duy nhất, không lặp nút) */}
+      <KpiBar
+        rows={rows}
+        activeFilter={activeFilter}
+        onSelectFilter={onChangeFilter}
+        embedded
+      />
+
+      {/* Thanh Tìm kiếm & Thống kê tinh gọn */}
+      <div className="px-3.5 sm:px-4 py-2.5 border-b border-slate-200 bg-slate-50/40 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
+          <span className="font-mono tabular-nums font-medium text-slate-800">
+            {filteredRows.length}/{rows.length} dòng
+          </span>
+          <span aria-hidden="true" className="text-slate-300">·</span>
+          <span className="font-mono tabular-nums text-slate-500">
+            {summaryStats.uniqueMsts} MST duy nhất
+          </span>
+          {activeFilter !== 'ALL' && (
+            <>
+              <span aria-hidden="true" className="text-slate-300">·</span>
+              <span className="text-blue-700 font-medium">
+                Đang lọc: {FILTER_LABELS[activeFilter]}
+              </span>
+            </>
+          )}
+          {isFiltered && (
+            <button
+              type="button"
+              onClick={() => {
+                onChangeFilter('ALL');
+                setSearchQuery('');
+              }}
+              className="text-xs font-medium text-slate-500 hover:text-blue-700 underline underline-offset-2 ml-1 cursor-pointer"
+            >
+              Xóa bộ lọc
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2 sm:gap-2.5">
@@ -317,7 +394,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm MST, tên công ty, địa chỉ, cơ quan thuế..."
-              className="w-full h-10 sm:h-8 pl-8 pr-9 text-sm sm:text-xs bg-slate-50 border border-slate-200 rounded-md text-slate-900 placeholder:text-xs placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-blue-600"
+              className="w-full h-9 sm:h-8 pl-8 pr-9 text-sm sm:text-xs bg-white border border-slate-200 rounded-md text-slate-900 placeholder:text-xs placeholder:text-slate-400 focus:outline-none focus:border-blue-600"
             />
             {searchQuery && (
               <button
@@ -337,7 +414,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value) as 50 | 100 | 200)}
               aria-label="Số dòng mỗi trang"
-              className="h-10 sm:h-8 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
+              className="h-9 sm:h-8 px-2 text-xs font-mono bg-white border border-slate-200 rounded-md text-slate-700 focus:outline-none focus:border-blue-600"
             >
               <option value={50}>50 dòng</option>
               <option value={100}>100 dòng</option>
@@ -347,39 +424,28 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         </div>
       </div>
 
+      {/* Trạng thái không có kết quả khớp bộ lọc — căn giữa hoàn hảo ngoài vùng bảng cuộn ngang */}
+      {visibleRows.length === 0 ? (
+        <div className="px-6 py-10 text-center space-y-2">
+          <p className="text-sm font-medium text-slate-700">
+            Không có dòng nào khớp bộ lọc hiện tại
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              onChangeFilter('ALL');
+              setSearchQuery('');
+            }}
+            className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+          >
+            Hiển thị lại tất cả {rows.length} dòng
+          </button>
+        </div>
+      ) : (
+        <>
       {/* Giao diện thẻ gọn trên Mobile (< md) — không cần cuộn ngang 13 cột */}
       <div className="md:hidden divide-y divide-slate-200">
-        {visibleRows.length === 0 ? (
-          <div className="px-4 py-10 text-center text-slate-500">
-            {rows.length === 0 ? (
-              <div className="space-y-1">
-                <p className="text-sm font-medium text-slate-700">
-                  Chưa có danh sách Mã số thuế nào được nạp
-                </p>
-                <p className="text-xs text-slate-500">
-                  Hãy tải file Excel/CSV hoặc dán danh sách MST ở khung trên để bắt đầu.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="text-sm font-medium text-slate-700">
-                  Không có dòng nào khớp bộ lọc hiện tại
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChangeFilter('ALL');
-                    setSearchQuery('');
-                  }}
-                  className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
-                >
-                  Hiển thị lại tất cả {rows.length} dòng
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          visibleRows.map((row) => {
+        {visibleRows.map((row) => {
             const isHighRisk = row.result?.mucDoRuiRo === 'RUI_RO_CAO';
             const isSuspended = row.result?.mucDoRuiRo === 'TAM_NGUNG';
             const isInvalid = row.validationStatus === 'SAI_CAU_TRUC';
@@ -640,8 +706,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 </div>
               </div>
             );
-          })
-        )}
+          })}
       </div>
 
       {/* Bảng kết quả Desktop (>= md) — tuyệt đối KHÔNG cắt chữ (...) ở Tên, Địa chỉ, Tình trạng GDT */}
@@ -680,39 +745,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           </thead>
 
           <tbody className="divide-y divide-slate-200 text-xs">
-            {visibleRows.length === 0 ? (
-              <tr>
-                <td colSpan={13} className="px-6 py-12 text-center text-slate-500">
-                  {rows.length === 0 ? (
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-slate-700">
-                        Chưa có danh sách Mã số thuế nào được nạp
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        Hãy tải file Excel/CSV hoặc dán danh sách MST ở khung trên để bắt đầu.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium text-slate-700">
-                        Không có dòng nào khớp bộ lọc hiện tại
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onChangeFilter('ALL');
-                          setSearchQuery('');
-                        }}
-                        className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
-                      >
-                        Hiển thị lại tất cả {rows.length} dòng
-                      </button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ) : (
-              visibleRows.map((row) => {
+            {visibleRows.map((row) => {
                 const isHighRisk = row.result?.mucDoRuiRo === 'RUI_RO_CAO';
                 const isSuspended = row.result?.mucDoRuiRo === 'TAM_NGUNG';
                 const isInvalid = row.validationStatus === 'SAI_CAU_TRUC';
@@ -1030,11 +1063,12 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     </td>
                   </tr>
                 );
-              })
-            )}
+              })}
           </tbody>
         </table>
       </div>
+        </>
+      )}
 
       {/* Thanh phân trang gọn 50 / 100 / 200 dòng */}
       {filteredRows.length > 0 && (

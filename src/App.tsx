@@ -85,7 +85,6 @@ import {
 import { PRIMARY_ADMIN_EMAIL } from './utils/contactMasker';
 import { InputPanel } from './components/InputPanel';
 import { ColumnMapperModal } from './components/ColumnMapperModal';
-import { KpiBar } from './components/KpiBar';
 import { ResultsTable } from './components/ResultsTable';
 import { DetailDrawer } from './components/DetailDrawer';
 import { SettingsModal } from './components/SettingsModal';
@@ -1591,21 +1590,15 @@ export default function App() {
           </section>
         )}
 
-        {/* Dải KPI 9 chỉ số */}
-        <section id="bang-ket-qua" className="space-y-4">
-          <KpiBar
-            rows={rows}
-            activeFilter={activeFilter}
-            onSelectFilter={setActiveFilter}
-          />
-
-          {/* Bảng kết quả phân trang 50 / 100 / 200 dòng */}
+        {/* Bảng kết quả tích hợp thanh KPI + lọc trạng thái không trùng lặp */}
+        <section id="bang-ket-qua">
           <ResultsTable
             rows={rows}
             activeFilter={activeFilter}
             onChangeFilter={setActiveFilter}
             onViewDetail={(row) => setSelectedDetailRow(row)}
             onRetrySingleRow={handleRetrySingleRow}
+            onOpenHistory={() => setHistoryOpen(true)}
             queueRunning={progress.running}
             permissions={permissions}
             internalEmails={internalEmails}
