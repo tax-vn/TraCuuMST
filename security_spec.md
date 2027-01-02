@@ -26,4 +26,7 @@
 13. **Public Directory Unauthenticated Write**: Anonymous guest attempts `create` or `update` on `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED`.
 14. **Public Directory Fake/Demo Source Injection**: Verified user attempts to write `source: "DEMO"` or inject private `email`/`phone` into `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED`.
 15. **Public Directory Non-Admin Delete**: Verified non-admin user attempts `delete` on `/publicMstDirectory/0313091206` -> `PERMISSION_DENIED` (delete restricted strictly to primary admin `thongbao.khaithue@gmail.com`).
+16. **Access Request Self-Approval**: Verified user `user@gmail.com` attempts `create` or `update` on `/accessRequests/user@gmail.com` with `status: "APPROVED"` -> `PERMISSION_DENIED`.
+17. **Access Request Cross-User Scraping**: Verified non-admin user attempts `list` on `/accessRequests` or `get` on `/accessRequests/other@gmail.com` -> `PERMISSION_DENIED`.
+18. **Access Request Non-Atomic Approval**: Primary admin updates `/accessRequests/user@gmail.com` to `status: "APPROVED"` without ensuring `/memberPermissions/user@gmail.com` exists in the same transaction/batch -> `PERMISSION_DENIED`.
 

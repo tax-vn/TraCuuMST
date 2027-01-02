@@ -889,6 +889,106 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "User-submitted request for protected Email/Phone/Export permissions keyed by normalized lowercase Gmail.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Normalized lowercase Gmail of the requesting user matching the document ID."
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the requesting user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Display name from Google account or provided by user."
+        },
+        "requestedEmail": {
+          "type": "boolean",
+          "description": "Whether user requested access to view company emails."
+        },
+        "requestedPhone": {
+          "type": "boolean",
+          "description": "Whether user requested access to view company phone numbers."
+        },
+        "requestedExport": {
+          "type": "boolean",
+          "description": "Whether user requested Excel export permission."
+        },
+        "requestedMst": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20,
+          "description": "Optional MST context being viewed when submitting the request."
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Short reason or department note provided by the user."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED"],
+          "maxLength": 16,
+          "description": "Current review status of the access request."
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Optional feedback or rejection reason recorded by primary admin."
+        },
+        "resolvedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "description": "Normalized email of primary admin who resolved the request."
+        },
+        "resolvedAtMs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Epoch milliseconds when resolved (0 while pending)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when request was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when request was last updated."
+        }
+      },
+      "required": [
+        "email",
+        "uid",
+        "displayName",
+        "requestedEmail",
+        "requestedPhone",
+        "requestedExport",
+        "requestedMst",
+        "note",
+        "status",
+        "adminNote",
+        "resolvedBy",
+        "resolvedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -914,7 +1014,7 @@
     },
     "/memberPermissions/{emailKey}": {
       "schema": { "$ref": "#/entities/MemberPermission" },
-      "description": "Sub-account permission matrix managed exclusively by primary admin thongbao.khaithue@gmail.com."
+      "description": "Sub-account permission matrix managed exclusively by primary admin."
     },
     "/companyEmails/{mstId}": {
       "schema": { "$ref": "#/entities/CompanyEmail" },
@@ -927,6 +1027,10 @@
     "/publicMstDirectory/{mstId}": {
       "schema": { "$ref": "#/entities/PublicMstRecord" },
       "description": "Shared public Vietnamese tax/business directory readable by guests and signed-in users; writable only by verified users; deletable only by primary admin."
+    },
+    "/accessRequests/{emailKey}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "User access requests for protected contact viewing and Excel export, keyed by normalized lowercase Gmail and reviewed exclusively by primary admin."
     }
   }
 }

@@ -417,3 +417,25 @@ export interface DkkdPdfExtractResult {
   error?: string;
 }
 
+/* ============================================================================
+ * KIỂU DỮ LIỆU YÊU CẦU MỞ QUYỀN XEM EMAIL / SĐT / XUẤT EXCEL
+ * ========================================================================== */
+
+export type AccessRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface AccessRequestRecord {
+  email: string;
+  uid: string;
+  displayName: string;
+  requestedEmail: boolean;
+  requestedPhone: boolean;
+  requestedExport: boolean;
+  requestedMst: string;
+  note: string;
+  status: AccessRequestStatus;
+  adminNote: string;
+  resolvedBy: string;
+  resolvedAtMs: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}

@@ -1,9 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import type { EffectivePermissions, MemberPermissionRecord } from '../types';
+import type {
+  AccessRequestRecord,
+  EffectivePermissions,
+  MemberPermissionRecord,
+} from '../types';
 import { auth, signInWithGooglePopup, signOutFromFirebase } from '../services/firebase';
 import { ensureUserProfile, resetUserProfileCache } from '../services/cloudSyncService';
 import { subscribeOwnPermission } from '../services/permissionsService';
+import {
+  subscribeAllAccessRequests,
+  subscribeOwnAccessRequest,
+} from '../services/accessRequestService';
 import { isPrimaryAdminEmail } from '../utils/contactMasker';
 
 interface FirebaseAuthContextValue {
@@ -13,6 +21,9 @@ interface FirebaseAuthContextValue {
   authError: string;
   permissions: EffectivePermissions;
   memberRecord: MemberPermissionRecord | null;
+  ownAccessRequest: AccessRequestRecord | null;
+  adminAccessRequests: AccessRequestRecord[];
+  pendingRequestCount: number;
   signInWithGoogle: () => Promise<User | null>;
   signOutGoogle: () => Promise<void>;
   clearAuthError: () => void;
@@ -38,6 +49,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [authError, setAuthError] = useState('');
   const [memberRecord, setMemberRecord] = useState<MemberPermissionRecord | null>(null);
   const [permLoading, setPermLoading] = useState(false);
+  const [ownAccessRequest, setOwnAccessRequest] = useState<AccessRequestRecord | null>(null);
+  const [adminAccessRequests, setAdminAccessRequests] = useState<AccessRequestRecord[]>([]);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
@@ -52,22 +65,32 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return unsubscribe;
   }, []);
 
-  // Lắng nghe quyền theo thời gian thực cho tài khoản con (Admin chính có toàn quyền tức thì không cần đọc Firestore)
+  // Lắng nghe quyền & trạng thái yêu cầu theo thời gian thực
   useEffect(() => {
     if (!user || !user.email) {
       setMemberRecord(null);
+      setOwnAccessRequest(null);
+      setAdminAccessRequests([]);
       setPermLoading(false);
       return;
     }
 
     if (isPrimaryAdminEmail(user.email)) {
       setMemberRecord(null);
+      setOwnAccessRequest(null);
       setPermLoading(false);
-      return;
+      const unsubAdminReqs = subscribeAllAccessRequests(
+        (list) => setAdminAccessRequests(list),
+        () => setAdminAccessRequests([]),
+      );
+      return () => {
+        unsubAdminReqs();
+      };
     }
 
+    setAdminAccessRequests([]);
     setPermLoading(true);
-    const unsub = subscribeOwnPermission(
+    const unsubPerm = subscribeOwnPermission(
       user.email,
       (record) => {
         setMemberRecord(record);
@@ -79,8 +102,15 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
       },
     );
 
+    const unsubOwnReq = subscribeOwnAccessRequest(
+      user.email,
+      (req) => setOwnAccessRequest(req),
+      () => setOwnAccessRequest(null),
+    );
+
     return () => {
-      unsub();
+      unsubPerm();
+      unsubOwnReq();
     };
   }, [user]);
 
@@ -113,6 +143,11 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
   }, [memberRecord, permLoading, user]);
 
+  const pendingRequestCount = useMemo(
+    () => adminAccessRequests.filter((r) => r.status === 'PENDING').length,
+    [adminAccessRequests],
+  );
+
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     setSigningIn(true);
     setAuthError('');
@@ -135,6 +170,8 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const signOutGoogle = useCallback(async (): Promise<void> => {
     setAuthError('');
     setMemberRecord(null);
+    setOwnAccessRequest(null);
+    setAdminAccessRequests([]);
     resetUserProfileCache();
     await signOutFromFirebase();
   }, []);
@@ -148,6 +185,9 @@ export const FirebaseAuthProvider: React.FC<{ children: React.ReactNode }> = ({ 
         authError,
         permissions,
         memberRecord,
+        ownAccessRequest,
+        adminAccessRequests,
+        pendingRequestCount,
         signInWithGoogle,
         signOutGoogle,
         clearAuthError: () => setAuthError(''),

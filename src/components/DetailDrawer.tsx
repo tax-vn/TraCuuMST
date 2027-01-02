@@ -16,8 +16,11 @@ import {
   LogIn,
   AlertCircle,
   PencilLine,
+  Send,
+  Clock,
 } from 'lucide-react';
 import type {
+  AccessRequestRecord,
   BatchRow,
   CompanyEmailRecord,
   CompanyPhoneRecord,
@@ -50,6 +53,13 @@ interface DetailDrawerProps {
     savePhone: boolean;
   }) => Promise<void>;
   onRequestSignIn: () => void;
+  ownAccessRequest: AccessRequestRecord | null;
+  onOpenAccessRequest: (preset?: {
+    defaultEmail?: boolean;
+    defaultPhone?: boolean;
+    defaultExport?: boolean;
+    mst?: string;
+  }) => void;
 }
 
 function getRiskBannerMeta(risk?: RiskLevel) {
@@ -97,6 +107,8 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
   internalPhone,
   onSaveContact,
   onRequestSignIn,
+  ownAccessRequest,
+  onOpenAccessRequest,
 }) => {
   const [copied, setCopied] = useState(false);
   const [editingContact, setEditingContact] = useState(false);
@@ -352,26 +364,81 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
-                    Email và Số điện thoại được ẩn bảo vệ. Vui lòng đăng nhập tài khoản thành viên đã được quản trị viên cấp quyền để xem đầy đủ.
+                    Email và Số điện thoại được ẩn bảo vệ. Vui lòng đăng nhập Google để gửi yêu cầu mở quyền xem đầy đủ.
                   </p>
                   <button
                     type="button"
                     onClick={onRequestSignIn}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     Đăng nhập Google để xem
                   </button>
                 </div>
               ) : !permissions.canViewEmail && !permissions.canViewPhone ? (
-                <div className="space-y-2 text-xs text-slate-600">
-                  <div className="flex items-center gap-1.5 text-amber-800 font-medium">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Tài khoản hiện tại chưa được cấp quyền xem Email & Số điện thoại</span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Liên hệ quản trị viên để mở quyền <strong>Xem Email</strong> hoặc <strong>Xem SĐT</strong> cho tài khoản của bạn.
-                  </p>
+                <div className="space-y-2.5 text-xs text-slate-600">
+                  {ownAccessRequest?.status === 'PENDING' ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-amber-800 font-semibold">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>Đã gửi yêu cầu — đang chờ quản trị viên duyệt</span>
+                      </div>
+                      {ownAccessRequest.note && (
+                        <p className="text-[11px] text-slate-500 leading-relaxed">
+                          Ghi chú của bạn: &ldquo;{ownAccessRequest.note}&rdquo;
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenAccessRequest({
+                            defaultEmail: true,
+                            defaultPhone: true,
+                            mst: row.mstChuan || row.mstGoc,
+                          })
+                        }
+                        className="min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 hover:bg-amber-100 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Cập nhật yêu cầu
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-1.5 text-amber-800 font-medium">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {ownAccessRequest?.status === 'REJECTED'
+                            ? 'Yêu cầu trước chưa được chấp thuận'
+                            : 'Tài khoản hiện tại chưa được cấp quyền xem Email & Số điện thoại'}
+                        </span>
+                      </div>
+                      {ownAccessRequest?.status === 'REJECTED' && ownAccessRequest.adminNote && (
+                        <p className="text-[11px] text-red-700 leading-relaxed">
+                          Phản hồi quản trị: {ownAccessRequest.adminNote}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        Gửi yêu cầu kèm ghi chú ngắn để quản trị viên kích hoạt quyền <strong>Xem Email</strong> và <strong>Xem SĐT</strong> cho tài khoản của bạn.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenAccessRequest({
+                            defaultEmail: true,
+                            defaultPhone: true,
+                            mst: row.mstChuan || row.mstGoc,
+                          })
+                        }
+                        className="min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {ownAccessRequest?.status === 'REJECTED'
+                          ? 'Gửi lại yêu cầu mở quyền'
+                          : 'Gửi yêu cầu mở quyền'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : editingContact && canEditAnyContact ? (
                 <form onSubmit={handleSubmitContact} className="space-y-3">
@@ -498,10 +565,20 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                           <div className="mt-0.5 text-slate-400">Chưa có dữ liệu</div>
                         )
                       ) : (
-                        <div className="mt-0.5 inline-flex items-center gap-1 text-slate-500">
-                          <Lock className="w-3 h-3 text-slate-400" />
-                          <span>Chưa có quyền xem Email</span>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenAccessRequest({
+                              defaultEmail: true,
+                              defaultPhone: !permissions.canViewPhone,
+                              mst: row.mstChuan || row.mstGoc,
+                            })
+                          }
+                          className="mt-0.5 inline-flex items-center gap-1 text-blue-700 hover:underline cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span>Yêu cầu mở quyền xem Email</span>
+                        </button>
                       )}
                     </div>
 
@@ -524,10 +601,20 @@ export const DetailDrawer: React.FC<DetailDrawerProps> = ({
                           <div className="mt-0.5 text-slate-400">Chưa có dữ liệu</div>
                         )
                       ) : (
-                        <div className="mt-0.5 inline-flex items-center gap-1 text-slate-500">
-                          <Lock className="w-3 h-3 text-slate-400" />
-                          <span>Chưa có quyền xem SĐT</span>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenAccessRequest({
+                              defaultEmail: !permissions.canViewEmail,
+                              defaultPhone: true,
+                              mst: row.mstChuan || row.mstGoc,
+                            })
+                          }
+                          className="mt-0.5 inline-flex items-center gap-1 text-blue-700 hover:underline cursor-pointer"
+                        >
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span>Yêu cầu mở quyền xem SĐT</span>
+                        </button>
                       )}
                     </div>
                   </div>

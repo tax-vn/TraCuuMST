@@ -90,6 +90,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { HistoryCacheModal } from './components/HistoryCacheModal';
 import { ExportModal } from './components/ExportModal';
 import { PermissionsModal } from './components/PermissionsModal';
+import { AccessRequestModal, type AccessRequestModalPreset } from './components/AccessRequestModal';
 import { DkkdScannerPanel } from './components/DkkdScannerPanel';
 import { MstDatabaseView } from './components/MstDatabaseView';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -188,6 +189,8 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
+  const [accessRequestOpen, setAccessRequestOpen] = useState(false);
+  const [accessRequestPreset, setAccessRequestPreset] = useState<AccessRequestModalPreset | null>(null);
 
   // Kho Email & Số điện thoại nội bộ (tách đôi bảo mật theo quyền tài khoản)
   const [internalEmails, setInternalEmails] = useState<Record<string, CompanyEmailRecord>>({});
@@ -222,6 +225,9 @@ export default function App() {
     signingIn,
     authError,
     permissions,
+    ownAccessRequest,
+    adminAccessRequests,
+    pendingRequestCount,
     signInWithGoogle,
     signOutGoogle,
     clearAuthError,
@@ -288,33 +294,39 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Tải cài đặt đồng bộ từ Firestore một lần khi người dùng đăng nhập & đẩy nền MST thật lên Kho dùng chung
+  // Tải cài đặt đồng bộ (chỉ quản trị chính) & đồng bộ nền MST thật khi đăng nhập
   useEffect(() => {
     if (!authReady) return;
     if (!user) {
       syncedCloudUidRef.current = null;
       setPermissionsOpen(false);
+      setSettingsOpen(false);
+      setAccessRequestOpen(false);
       return;
+    }
+    if (!permissions.isPrimaryAdmin) {
+      setSettingsOpen(false);
     }
     if (syncedCloudUidRef.current === user.uid) return;
     syncedCloudUidRef.current = user.uid;
 
     let cancelled = false;
-    void loadCloudSettings(user.uid)
-      .then((cloud) => {
-        if (cancelled || !cloud) return;
-        setSettings((prev) => {
-          const merged: AppSettings = { ...prev, ...cloud };
-          saveAppSettings(merged);
-          return merged;
+    if (permissions.isPrimaryAdmin) {
+      void loadCloudSettings(user.uid)
+        .then((cloud) => {
+          if (cancelled || !cloud) return;
+          setSettings((prev) => {
+            const merged: AppSettings = { ...prev, ...cloud };
+            saveAppSettings(merged);
+            return merged;
+          });
+        })
+        .catch(() => {
+          // Không làm gián đoạn phiên cục bộ nếu mạng yếu
         });
-      })
-      .catch(() => {
-        // Không làm gián đoạn phiên cục bộ nếu mạng yếu
-      });
+    }
 
     // Đồng bộ 2 chiều đầy đủ giữa IndexedDB cục bộ và Kho DB MST dùng chung (/publicMstDirectory)
-    // để tài khoản chưa đăng nhập, tài khoản con và quản trị chính luôn thấy cùng một bộ số liệu MST thật
     void Promise.all([listAllMstCacheRecords(), pullPublicMstDirectory(2000)])
       .then(async ([localRecs, cloudEntries]) => {
         if (cancelled) return;
@@ -332,7 +344,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [authReady, user, permissions.isPrimaryAdmin]);
 
   // Xóa sạch bộ nhớ đệm liên hệ trong RAM ngay khi đăng xuất hoặc bị thu hồi quyền xem
   useEffect(() => {
@@ -430,22 +442,49 @@ export default function App() {
     });
   }, [showToast, signInWithGoogle]);
 
+  const handleOpenAccessRequest = useCallback(
+    (preset?: AccessRequestModalPreset) => {
+      if (!user) {
+        showToast(
+          'info',
+          'Vui lòng đăng nhập Google trước để gửi yêu cầu mở quyền tới quản trị viên.',
+        );
+        handleTriggerSignIn();
+        return;
+      }
+      if (permissions.isPrimaryAdmin) {
+        setPermissionsOpen(true);
+        return;
+      }
+      setAccessRequestPreset(preset || null);
+      setAccessRequestOpen(true);
+    },
+    [handleTriggerSignIn, permissions.isPrimaryAdmin, showToast, user],
+  );
+
   const handleLockedContactClick = useCallback(
     (fieldLabel: 'Email' | 'Số điện thoại') => {
       if (!user) {
         showToast(
           'info',
-          `Thông tin ${fieldLabel} được ẩn bảo vệ. Đang mở đăng nhập Google dành cho thành viên...`,
+          `Thông tin ${fieldLabel} được ẩn bảo vệ. Vui lòng đăng nhập Google để gửi yêu cầu mở quyền...`,
         );
         handleTriggerSignIn();
         return;
       }
-      showToast(
-        'info',
-        `Tài khoản ${user.email || ''} chưa được quản trị viên cấp quyền xem ${fieldLabel}.`,
-      );
+      handleOpenAccessRequest({
+        defaultEmail: fieldLabel === 'Email' || !permissions.canViewEmail,
+        defaultPhone: fieldLabel === 'Số điện thoại' || !permissions.canViewPhone,
+      });
     },
-    [handleTriggerSignIn, showToast, user],
+    [
+      handleOpenAccessRequest,
+      handleTriggerSignIn,
+      permissions.canViewEmail,
+      permissions.canViewPhone,
+      showToast,
+      user,
+    ],
   );
 
   const handleSaveCompanyContact = useCallback(
@@ -1156,15 +1195,17 @@ export default function App() {
               onClick={() => setHistoryOpen(true)}
               className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Lịch sử & Cache
+              {permissions.isPrimaryAdmin ? 'Lịch sử & Cache' : 'Lịch sử tra cứu'}
             </button>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Cài đặt Worker
-            </button>
+            {permissions.isPrimaryAdmin && (
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Cài đặt Worker
+              </button>
+            )}
             {permissions.isPrimaryAdmin && (
               <button
                 type="button"
@@ -1172,12 +1213,17 @@ export default function App() {
                 className="text-blue-700 hover:text-blue-900 font-semibold transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
-                Phân quyền & Danh bạ
+                <span>Phân quyền &amp; Danh bạ</span>
+                {pendingRequestCount > 0 && (
+                  <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
+                    ({pendingRequestCount})
+                  </span>
+                )}
               </button>
             )}
           </nav>
 
-          {/* Vùng 3: Nút cài Web App + Tài khoản đồng bộ Firebase + nút hành động chính */}
+          {/* Vùng 3: Nút cài Web App + Tài khoản Google + nút hành động chính */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton />
             {authReady &&
@@ -1199,12 +1245,22 @@ export default function App() {
                     <span className="text-xs font-medium text-slate-800 truncate">
                       {user.displayName || user.email}
                     </span>
-                    <span className="text-[10px] text-slate-500 truncate">
+                    <span
+                      className={`text-[10px] truncate ${
+                        !permissions.isPrimaryAdmin &&
+                        !permissions.isActiveMember &&
+                        ownAccessRequest?.status === 'PENDING'
+                          ? 'text-amber-700 font-medium'
+                          : 'text-slate-500'
+                      }`}
+                    >
                       {permissions.isPrimaryAdmin
                         ? 'Quản trị chính'
                         : permissions.isActiveMember
                           ? 'Thành viên'
-                          : 'Chưa cấp quyền'}
+                          : ownAccessRequest?.status === 'PENDING'
+                            ? 'Chờ duyệt quyền'
+                            : 'Chưa cấp quyền'}
                     </span>
                   </div>
                   <button
@@ -1272,18 +1328,18 @@ export default function App() {
           onClick={() => setHistoryOpen(true)}
           className="min-h-[40px] px-2 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          Lịch sử & Cache
-        </button>
-        <span className="text-slate-300 select-none">/</span>
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="min-h-[40px] px-2 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Cài đặt Worker
+          {permissions.isPrimaryAdmin ? 'Lịch sử & Cache' : 'Lịch sử tra cứu'}
         </button>
         {permissions.isPrimaryAdmin && (
           <>
+            <span className="text-slate-300 select-none">/</span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="min-h-[40px] px-2 hover:text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Cài đặt Worker
+            </button>
             <span className="text-slate-300 select-none">/</span>
             <button
               type="button"
@@ -1291,7 +1347,24 @@ export default function App() {
               className="min-h-[40px] px-2 text-blue-700 font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              Phân quyền & Danh bạ
+              <span>Phân quyền &amp; Danh bạ</span>
+              {pendingRequestCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
+                  ({pendingRequestCount})
+                </span>
+              )}
+            </button>
+          </>
+        )}
+        {user && !permissions.isPrimaryAdmin && (!permissions.canViewEmail || !permissions.canViewPhone) && (
+          <>
+            <span className="text-slate-300 select-none">/</span>
+            <button
+              type="button"
+              onClick={() => handleOpenAccessRequest()}
+              className="min-h-[40px] px-2 text-blue-700 font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {ownAccessRequest?.status === 'PENDING' ? 'Đang chờ duyệt quyền' : 'Xin mở quyền Email/SĐT'}
             </button>
           </>
         )}
@@ -1718,14 +1791,18 @@ export default function App() {
         }
         onSaveContact={handleSaveCompanyContact}
         onRequestSignIn={handleTriggerSignIn}
+        ownAccessRequest={ownAccessRequest}
+        onOpenAccessRequest={handleOpenAccessRequest}
       />
 
-      <SettingsModal
-        isOpen={settingsOpen}
-        settings={settings}
-        onSave={handleUpdateSettings}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {permissions.isPrimaryAdmin && (
+        <SettingsModal
+          isOpen={settingsOpen}
+          settings={settings}
+          onSave={handleUpdateSettings}
+          onClose={() => setSettingsOpen(false)}
+        />
+      )}
 
       <HistoryCacheModal
         isOpen={historyOpen}
@@ -1744,13 +1821,31 @@ export default function App() {
         onClose={() => setExportOpen(false)}
         onExported={(msg) => showToast('ok', msg)}
         onRequestSignIn={handleTriggerSignIn}
+        ownAccessRequest={ownAccessRequest}
+        onOpenAccessRequest={handleOpenAccessRequest}
       />
+
+      {user && user.email && !permissions.isPrimaryAdmin && (
+        <AccessRequestModal
+          isOpen={accessRequestOpen}
+          onClose={() => setAccessRequestOpen(false)}
+          userEmail={user.email}
+          userUid={user.uid}
+          userDisplayName={user.displayName || ''}
+          permissions={permissions}
+          ownAccessRequest={ownAccessRequest}
+          preset={accessRequestPreset}
+          onNotify={showToast}
+        />
+      )}
 
       {permissions.isPrimaryAdmin && user?.email && (
         <PermissionsModal
           isOpen={permissionsOpen}
           adminEmail={user.email}
           settings={settings}
+          accessRequests={adminAccessRequests}
+          pendingRequestCount={pendingRequestCount}
           onClose={() => setPermissionsOpen(false)}
           onNotify={showToast}
           onContactsImported={handleContactsImported}

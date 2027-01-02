@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { X, FileSpreadsheet, Download, Check, Lock, LogIn, Mail, Phone } from 'lucide-react';
+import { X, FileSpreadsheet, Download, Check, Lock, LogIn, Mail, Phone, Send, Clock } from 'lucide-react';
 import type {
+  AccessRequestRecord,
   BatchRow,
   CompanyEmailRecord,
   CompanyPhoneRecord,
@@ -20,6 +21,12 @@ interface ExportModalProps {
   onClose: () => void;
   onExported: (message: string) => void;
   onRequestSignIn: () => void;
+  ownAccessRequest: AccessRequestRecord | null;
+  onOpenAccessRequest: (preset?: {
+    defaultEmail?: boolean;
+    defaultPhone?: boolean;
+    defaultExport?: boolean;
+  }) => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -33,6 +40,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
   onExported,
   onRequestSignIn,
+  ownAccessRequest,
+  onOpenAccessRequest,
 }) => {
   const [exportMode, setExportMode] = useState<'append' | 'report3Sheets'>('report3Sheets');
   const [misaObjectType, setMisaObjectType] = useState<MisaObjectType>('NCC');
@@ -119,9 +128,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </p>
                   <p className="leading-relaxed text-amber-900/90">
                     {permissions.isSignedIn ? (
-                      <>
-                        Vui lòng liên hệ quản trị viên để bật quyền <strong>Xuất Excel</strong> cho tài khoản của bạn.
-                      </>
+                      ownAccessRequest?.status === 'PENDING' ? (
+                        <>
+                          Yêu cầu mở quyền của bạn đang <strong>chờ quản trị viên duyệt</strong>. Bạn có thể cập nhật thêm quyền Xuất Excel vào yêu cầu hiện tại.
+                        </>
+                      ) : (
+                        <>
+                          Gửi yêu cầu kèm ghi chú ngắn để quản trị viên bật quyền <strong>Xuất Excel</strong> cho tài khoản của bạn.
+                        </>
+                      )
                     ) : (
                       <>
                         Để bảo vệ dữ liệu khách hàng và thông tin liên hệ, chức năng xuất Excel chỉ mở cho thành viên đã đăng nhập Google và được quản trị viên phân quyền.
@@ -130,17 +145,39 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   </p>
                 </div>
               </div>
-              {!permissions.isSignedIn && (
+              {!permissions.isSignedIn ? (
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
                     onRequestSignIn();
                   }}
-                  className="px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] sm:min-h-0 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   Đăng nhập Google ngay
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAccessRequest({
+                      defaultEmail: !permissions.canViewEmail,
+                      defaultPhone: !permissions.canViewPhone,
+                      defaultExport: true,
+                    });
+                  }}
+                  className="min-h-[40px] sm:min-h-0 px-3.5 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {ownAccessRequest?.status === 'PENDING' ? (
+                    <Clock className="w-3.5 h-3.5" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  {ownAccessRequest?.status === 'PENDING'
+                    ? 'Cập nhật yêu cầu mở quyền'
+                    : 'Gửi yêu cầu mở quyền Xuất Excel'}
                 </button>
               )}
             </div>

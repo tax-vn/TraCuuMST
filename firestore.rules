@@ -328,6 +328,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccessRequest(data, emailKey) {
+      return data.keys().hasAll([
+          'email', 'uid', 'displayName',
+          'requestedEmail', 'requestedPhone', 'requestedExport',
+          'requestedMst', 'note', 'status', 'adminNote', 'resolvedBy',
+          'resolvedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'uid', 'displayName',
+          'requestedEmail', 'requestedPhone', 'requestedExport',
+          'requestedMst', 'note', 'status', 'adminNote', 'resolvedBy',
+          'resolvedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmailKey(data.email)
+        && data.email == emailKey
+        && data.email != 'thongbao.khaithue@gmail.com'
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.requestedEmail is bool
+        && data.requestedPhone is bool
+        && data.requestedExport is bool
+        && data.requestedMst is string && data.requestedMst.size() <= 20
+        && data.note is string && data.note.size() <= 300
+        && data.status is string && data.status.size() <= 16
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && data.adminNote is string && data.adminNote.size() <= 300
+        && data.resolvedBy is string && data.resolvedBy.size() <= 128
+        && data.resolvedAtMs is int && data.resolvedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCompanyEmail(data, mstId) {
       return data.keys().hasAll([
           'mst', 'email', 'note', 'source', 'updatedByEmail', 'createdAt', 'updatedAt'
@@ -651,6 +683,73 @@ service cloud.firestore {
         ]);
 
       allow delete: if isPrimaryAdmin() && isValidMstId(mstId);
+    }
+
+    /* ========================================================================
+     * COLLECTION 10: /accessRequests/{emailKey}
+     * User-submitted requests for Email/Phone/Export access reviewed by
+     * primary admin with atomic memberPermissions sync on approval.
+     * ====================================================================== */
+
+    match /accessRequests/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && (
+        isPrimaryAdmin() ||
+        (isVerifiedUser() && request.auth.token.email is string && emailKey == callerEmail())
+      );
+      allow list: if isPrimaryAdmin();
+
+      allow create: if isVerifiedUser()
+        && request.auth.token.email is string
+        && isValidEmailKey(emailKey)
+        && emailKey == callerEmail()
+        && !isPrimaryAdmin()
+        && isValidAccessRequest(incoming(), emailKey)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'PENDING'
+        && incoming().adminNote == ''
+        && incoming().resolvedBy == ''
+        && incoming().resolvedAtMs == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidEmailKey(emailKey)
+        && isValidAccessRequest(incoming(), emailKey)
+        && incoming().email == existing().email
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            // Tier 1: Primary admin resolves request (approve/reject)
+            isPrimaryAdmin()
+            && incoming().resolvedBy == callerEmail()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'adminNote', 'resolvedBy', 'resolvedAtMs', 'updatedAt'
+            ])
+            && (
+              incoming().status != 'APPROVED' ||
+              existsAfter(/databases/$(database)/documents/memberPermissions/$(emailKey))
+            )
+          ) || (
+            // Tier 2: Owner updates or re-submits their own pending request (never self-approves)
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && emailKey == callerEmail()
+            && !isPrimaryAdmin()
+            && incoming().uid == request.auth.uid
+            && incoming().status == 'PENDING'
+            && incoming().adminNote == ''
+            && incoming().resolvedBy == ''
+            && incoming().resolvedAtMs == 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'requestedEmail', 'requestedPhone', 'requestedExport',
+              'requestedMst', 'note', 'status', 'adminNote', 'resolvedBy',
+              'resolvedAtMs', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isPrimaryAdmin() && isValidEmailKey(emailKey);
     }
   }
 }

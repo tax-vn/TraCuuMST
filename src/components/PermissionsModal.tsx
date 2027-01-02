@@ -16,8 +16,10 @@ import {
   PencilLine,
   Database,
   Users,
+  Inbox,
 } from 'lucide-react';
 import type {
+  AccessRequestRecord,
   AppSettings,
   CompanyEmailRecord,
   CompanyPhoneRecord,
@@ -29,6 +31,7 @@ import {
   subscribeAllMemberPermissions,
   upsertMemberPermission,
 } from '../services/permissionsService';
+import { AccessRequestsPanel } from './AccessRequestsPanel';
 import { BulkContactImportPanel } from './BulkContactImportPanel';
 import { D1DirectoryPanel } from './D1DirectoryPanel';
 import {
@@ -41,6 +44,8 @@ interface PermissionsModalProps {
   isOpen: boolean;
   adminEmail: string;
   settings: AppSettings;
+  accessRequests: AccessRequestRecord[];
+  pendingRequestCount: number;
   onClose: () => void;
   onNotify: (type: 'ok' | 'err' | 'info', message: string) => void;
   onContactsImported?: (
@@ -50,7 +55,7 @@ interface PermissionsModalProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'paused';
-type AdminModalTab = 'permissions' | 'd1' | 'import';
+type AdminModalTab = 'requests' | 'permissions' | 'd1' | 'import';
 
 interface ToggleSwitchProps {
   checked: boolean;
@@ -90,6 +95,8 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
   isOpen,
   adminEmail,
   settings,
+  accessRequests,
+  pendingRequestCount,
   onClose,
   onNotify,
   onContactsImported,
@@ -114,6 +121,13 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [busyEmail, setBusyEmail] = useState<string | null>(null);
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (pendingRequestCount > 0) {
+      setActiveTab('requests');
+    }
+  }, [isOpen, pendingRequestCount]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -268,7 +282,24 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
         </div>
 
         {/* Thanh chuyển Tab */}
-        <div className="px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+        <div className="px-4 sm:px-5 pt-2.5 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('requests')}
+            className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+              activeTab === 'requests'
+                ? 'border-blue-700 text-blue-700 bg-white rounded-t-md'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Inbox className="w-3.5 h-3.5" />
+            <span>Yêu cầu cấp quyền</span>
+            {pendingRequestCount > 0 && (
+              <span className="font-mono tabular-nums text-[11px] font-bold text-amber-700">
+                ({pendingRequestCount})
+              </span>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => setActiveTab('permissions')}
@@ -308,8 +339,14 @@ export const PermissionsModal: React.FC<PermissionsModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {activeTab === 'd1' ? (
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
+          {activeTab === 'requests' ? (
+            <AccessRequestsPanel
+              requests={accessRequests}
+              adminEmail={adminEmail}
+              onNotify={onNotify}
+            />
+          ) : activeTab === 'd1' ? (
             <D1DirectoryPanel settings={settings} onNotify={onNotify} />
           ) : activeTab === 'import' ? (
             <BulkContactImportPanel
