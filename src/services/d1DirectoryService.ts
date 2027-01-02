@@ -719,7 +719,7 @@ function queueGuestServerRefreshMst(mst: string): void {
   guestD1RefreshBuffer.add(mst);
   ensureD1UnloadFlushHook();
 
-  if (guestD1RefreshBuffer.size >= 5) {
+  if (guestD1RefreshBuffer.size >= 2) {
     if (guestD1FlushTimer) {
       clearTimeout(guestD1FlushTimer);
       guestD1FlushTimer = null;
@@ -757,7 +757,7 @@ export async function flushGuestD1RefreshNow(settingsOverride?: AppSettings): Pr
   guestD1InFlight = true;
   try {
     while (guestD1RefreshBuffer.size > 0) {
-      const batch = Array.from(guestD1RefreshBuffer).slice(0, 5);
+      const batch = Array.from(guestD1RefreshBuffer).slice(0, 2);
       for (const m of batch) {
         guestD1RefreshBuffer.delete(m);
       }

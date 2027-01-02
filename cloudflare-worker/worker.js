@@ -7291,10 +7291,10 @@ function isD1TimestampOlderThanDays(rawUpdated, days) {
 }
 
 /**
- * Tra cứu độc lập phía máy chủ cho 1 MST từ nguồn công khai (VietQR + Esgoo + bổ sung MaSoThue/TraTenCongTy)
+ * Tra cứu độc lập phía máy chủ cho 1 MST từ nguồn công khai (VietQR + Esgoo + dự phòng chính thức Tổng cục Thuế GDT)
  * để tạo bản ghi 100% do Worker xác thực trước khi ghi vào Cloudflare D1.
  */
-async function fetchServerVerifiedBusinessForD1(mst) {
+async function fetchServerVerifiedBusinessForD1(mst, env, allowGdtFallback = true) {
   const digits = mst.replace(/\D/g, '');
   const isPersonal = digits.length === 12;
 
@@ -7310,11 +7310,28 @@ async function fetchServerVerifiedBusinessForD1(mst) {
     ? esSettled.value
     : null;
 
+  // Nếu IP Worker bị VietQR giới hạn 429 và Esgoo chưa có đủ tên + trạng thái thuế -> tra trực tiếp cổng chính thức Tổng cục Thuế (GDT)
+  let gdt = null;
+  const hasCoreFromFastApis = Boolean(
+    (vq?.tenChinhThuc || es?.tenChinhThuc) &&
+    (vq?.tinhTrangGoc || es?.tinhTrangGoc),
+  );
+  if (!hasCoreFromFastApis && allowGdtFallback && hasAnyVisionCaptchaSolver(env)) {
+    try {
+      const gdtRes = await lookupGdt(mst, isPersonal ? 'cn' : 'dn', env);
+      if (gdtRes?.ok && gdtRes?.found) {
+        gdt = gdtRes;
+      }
+    } catch {
+      // Bỏ qua nếu cổng GDT tạm gián đoạn
+    }
+  }
+
   let ttc = null;
   let mstSite = null;
 
-  // Bổ sung hồ sơ chi tiết (đại diện, ngành nghề, ngày ĐK, cơ quan thuế, liên hệ công khai) nếu còn thiếu
-  if (!isPersonal && (!vq || !es || !es.nguoiDaiDien || !vq.tinhTrangGoc)) {
+  // Bổ sung hồ sơ chi tiết (đại diện, ngành nghề, ngày ĐK, liên hệ công khai) nếu còn thiếu
+  if (!isPersonal && !gdt && (!vq || !es || !es.nguoiDaiDien || !vq.tinhTrangGoc)) {
     const [ttcSettled, mstSettled] = await Promise.allSettled([
       enrichFromTratencongty(mst),
       enrichFromMasothue(mst),
@@ -7324,19 +7341,19 @@ async function fetchServerVerifiedBusinessForD1(mst) {
   }
 
   const ten = cleanD1String(
-    vq?.tenChinhThuc || es?.tenChinhThuc || mstSite?.tenChinhThuc || '',
+    gdt?.tenChinhThuc || vq?.tenChinhThuc || es?.tenChinhThuc || mstSite?.tenChinhThuc || '',
     280,
   );
   const diaChi = cleanD1String(
-    vq?.diaChi || es?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
+    gdt?.diaChi || vq?.diaChi || es?.diaChi || ttc?.diaChi || mstSite?.diaChi || '',
     420,
   );
   const daiDien = cleanD1String(
-    es?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || vq?.nguoiDaiDien || '',
+    gdt?.nguoiDaiDien || es?.nguoiDaiDien || ttc?.nguoiDaiDien || mstSite?.nguoiDaiDien || vq?.nguoiDaiDien || '',
     140,
   );
   const tinhTrang = cleanD1String(
-    vq?.tinhTrangGoc || es?.tinhTrangGoc || mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
+    gdt?.tinhTrangGoc || vq?.tinhTrangGoc || es?.tinhTrangGoc || mstSite?.tinhTrangGoc || ttc?.tinhTrangGoc || '',
     180,
   );
   const loaiHinh = cleanD1String(
@@ -7352,7 +7369,7 @@ async function fetchServerVerifiedBusinessForD1(mst) {
     240,
   );
   const coQuanThue = cleanD1String(
-    mstSite?.coQuanThue || vq?.coQuanThue || es?.coQuanThue || '',
+    gdt?.coQuanThue || mstSite?.coQuanThue || vq?.coQuanThue || es?.coQuanThue || '',
     160,
   );
   const email = normalizeD1Email(ttc?.email || mstSite?.email || '');
@@ -7383,7 +7400,7 @@ async function fetchServerVerifiedBusinessForD1(mst) {
  * - Hoạt động cả khi người dùng CHƯA đăng nhập (khách tra cứu nhanh / hàng loạt).
  * - Client chỉ gửi danh sách mã số thuế (`{ msts: [...] }`, tối đa 5 MST/lượt) — tuyệt đối KHÔNG tin dữ liệu doanh nghiệp từ client.
  * - Worker tự kiểm tra D1: nếu bản ghi đã có đủ tên + trạng thái thuế và cập nhật trong vòng 7 ngày thì bỏ qua ngay (0 lượt ghi, 0 gọi nguồn ngoài).
- * - Nếu bản ghi chưa có, thiếu trạng thái thuế hoặc đã cũ -> Worker tự tra trực tiếp từ VietQR/Esgoo/MaSoThue/TraTenCongTy rồi ghi ngược vào D1.
+ * - Nếu bản ghi chưa có, thiếu trạng thái thuế hoặc đã cũ -> Worker tự tra trực tiếp từ VietQR/Esgoo/Tổng cục Thuế GDT rồi ghi ngược vào D1.
  */
 async function handleD1Refresh(request, env, corsHeaders) {
   if (!hasD1Binding(env)) {
@@ -7457,13 +7474,17 @@ async function handleD1Refresh(request, env, corsHeaders) {
     );
   }
 
-  const settled = await Promise.allSettled(
-    mstsToRefresh.map((mst) => fetchServerVerifiedBusinessForD1(mst)),
-  );
+  // Chạy tuần tự an toàn (tối đa 2 lượt dự phòng GDT mỗi request để không vượt giới hạn tần suất cổng .gov.vn)
   const verifiedRows = [];
-  for (const s of settled) {
-    if (s.status === 'fulfilled' && s.value) {
-      verifiedRows.push(s.value);
+  let gdtFallbackCount = 0;
+  for (const mst of mstsToRefresh) {
+    try {
+      const allowGdt = gdtFallbackCount < 2;
+      const row = await fetchServerVerifiedBusinessForD1(mst, env, allowGdt);
+      if (allowGdt) gdtFallbackCount += 1;
+      if (row) verifiedRows.push(row);
+    } catch {
+      // Bỏ qua lỗi từng MST riêng lẻ
     }
   }
 
